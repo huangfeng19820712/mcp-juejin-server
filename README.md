@@ -56,7 +56,7 @@
 | `JUEJIN_USERNAME` | 可选，登录页预填账号（推荐使用 `enc:v1:` 密文） |
 | `JUEJIN_PASSWORD` | 可选，登录页预填密码（推荐使用 `enc:v1:` 密文） |
 | `JUEJIN_AUTO_LOGIN` | 账号密码均配置后是否自动点击登录并自动识别/拖动滑块验证码，默认 `true` |
-| `PLAYWRIGHT_HEADLESS` | 是否无头运行浏览器，默认 `true` |
+| `PLAYWRIGHT_HEADLESS` | 是否无头运行浏览器，默认 `true`；服务器建议配合 `xvfb-run` 设为 `false`，降低滑块风控概率 |
 | `JUEJIN_LOGIN_URL` | 掘金登录页地址，默认 `https://juejin.cn/login`（一般无需修改） |
 | `JUEJIN_EDITOR_URL` | 掘金编辑器地址，默认 `https://juejin.cn/editor/drafts/new` |
 | `LOG_LEVEL` | `debug` / `info` / `warn` / `error` |
@@ -88,7 +88,7 @@ printf '%s' 'enc:v1:...' | npm run credential -- decrypt --key-file /etc/blog-pu
 
 - `APP_PASSWORD` 支持 `scrypt$...` 哈希或明文；配置为哈希后服务端只做单向校验，无法从配置文件还原密码。
 - `JUEJIN_USERNAME` / `JUEJIN_PASSWORD` 以 `enc:v1:` 开头时，服务启动时会用 `CREDENTIAL_KEY_FILE` 指向的 32 字节密钥按 AES-256-GCM 解密；明文值仍兼容，但建议不要使用。
-- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会读取 `getBoundingClientRect()` 得到的实际显示尺寸/相对位置，用滑块 PNG 的 alpha 轮廓在背景暗区中匹配阴影缺口并换算 CSS 拖动距离，再生成类人轨迹拖动滑块（最多自动尝试 2 次；置信度低或失败时保留页面供手动拖动或扫码）。
+- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会读取 `getBoundingClientRect()` 得到的实际显示尺寸/相对位置，用滑块 PNG 的 alpha 轮廓在背景暗区中匹配阴影缺口并换算 CSS 拖动距离，再分 4 段缓慢拖动滑块，每段保持按住停顿约 1.2~1.7 秒，到达后再停住才松手；遇到掘金明确返回“操作过快[5014][502]”时会停止自动重试并保留页面供手动拖动或扫码。
 - 修改 `APP_PASSWORD`、`JUEJIN_*` 或密钥后需要执行 `systemctl restart blog-publisher`。
 
 ## 本地开发
@@ -153,6 +153,8 @@ npm ci
 npm run build
 PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npx playwright install chromium
 PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npx playwright install-deps chromium
+# 真实掘金登录建议在 Xvfb 中以有界面模式运行 Chromium
+apt-get install -y xvfb
 
 # 2. 数据目录
 install -d -m 700 /var/lib/blog-publisher
@@ -163,6 +165,7 @@ cp .env.example /etc/blog-publisher/blog-publisher.env
 chmod 600 /etc/blog-publisher/blog-publisher.env
 # 编辑 /etc/blog-publisher/blog-publisher.env：
 #   APP_PASSWORD、SESSION_SECRET、DATA_DIR、BLOG_REPO_DIR、LLM_* 等
+#   并将 PLAYWRIGHT_HEADLESS 设为 false
 # 按“密码与掘金账号加密配置”生成 scrypt 哈希、credential.key 和 enc:v1: 密文
 
 # 4. 安装 systemd 服务

@@ -11,7 +11,8 @@ WorkingDirectory=/opt/blog-publisher
 EnvironmentFile=/etc/blog-publisher/blog-publisher.env
 Environment=NODE_ENV=production
 Environment=PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
-ExecStart=/root/.nvm/versions/node/v22.24.0/bin/node /opt/blog-publisher/build/server/index.js
+# 使用 Xvfb 以有界面模式运行 Chromium，降低掘金滑块验证码的风控概率
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1366x900x24" /root/.nvm/versions/node/v22.24.0/bin/node /opt/blog-publisher/build/server/index.js
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

@@ -229,7 +229,8 @@ export class JuejinLoginManager {
         waitUntil: 'domcontentloaded',
         timeout: 30_000,
       });
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1200);
+      await this.warmUpPointer(page);
       if (seq !== this.sessionSeq) {
         await this.closeBrowser();
         return this.getStatus();
@@ -393,12 +394,46 @@ export class JuejinLoginManager {
     try {
       const text = await page.locator('body').innerText({ timeout: 1500 });
       const match = text.match(
-        /(账号或密码错误[^\n]*|手机号或密码错误[^\n]*|密码错误[^\n]*|账号已?被?锁定[^\n]*|账号异常[^\n]*|操作过于频繁[^\n]*|登录失败[^\n]*)/,
+        /(账号或密码错误[^\n]*|手机号或密码错误[^\n]*|密码错误[^\n]*|账号已?被?锁定[^\n]*|账号异常[^\n]*|操作过于频繁[^\n]*|操作过快[^\n]*|登录失败[^\n]*)/,
       );
       return match ? match[1].trim() : null;
     } catch {
       return null;
     }
+  }
+
+  /** 在页面上做几次自然的指针移动，让字节安全 SDK 先收到真实 mousemove 事件 */
+  private async warmUpPointer(page: Page): Promise<void> {
+    try {
+      const moves = 3 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < moves; i += 1) {
+        const x = 200 + Math.random() * 860;
+        const y = 140 + Math.random() * 580;
+        await page.mouse.move(x, y, {
+          steps: 8 + Math.floor(Math.random() * 10),
+        });
+        await page.waitForTimeout(120 + Math.round(Math.random() * 220));
+      }
+    } catch {
+      // 指针预热失败不影响登录主流程
+    }
+  }
+
+  /** 读取滑块 iframe 或主页面中明确的风控拒绝提示 */
+  private async getCaptchaRejectionText(
+    frame: Frame,
+    page: Page,
+  ): Promise<string | null> {
+    for (const scope of [frame, page.mainFrame()]) {
+      try {
+        const text = await scope.locator('body').innerText({ timeout: 1200 });
+        const match = text.match(/(操作过快[^\n]*|验证码已失效[^\n]*)/);
+        if (match) return match[1].trim();
+      } catch {
+        // iframe 可能已被销毁或正在刷新
+      }
+    }
+    return null;
   }
 
   private async fetchCaptchaImage(
@@ -710,7 +745,14 @@ export class JuejinLoginManager {
       const dragHandle = await this.findCaptchaDragHandle(frame, slideLocator);
       const track = this.captchaSolver.generateHumanTrack(match.offset);
       await this.captchaSolver.dragSliderWithTrack(page, dragHandle, track);
-      await page.waitForTimeout(2500);
+      await page.waitForTimeout(1400);
+      const rejection = await this.getCaptchaRejectionText(frame, page);
+      if (rejection) {
+        throw new Error(
+          `掘金拒绝了本次自动验证（${rejection}），已停止自动重试，请手动拖动滑块或使用扫码登录`,
+        );
+      }
+      await page.waitForTimeout(1100);
     } catch (error) {
       if (!savedDebugDir) {
         savedDebugDir = await this.saveCaptchaDebugSample({
@@ -777,7 +819,7 @@ export class JuejinLoginManager {
 
       let captchaAttempts = 0;
       const maxCaptchaAttempts = 2;
-      const deadline = Date.now() + 45_000;
+      const deadline = Date.now() + 60_000;
 
       while (Date.now() < deadline) {
         if (!this.isPageActive(seq, page)) return;
