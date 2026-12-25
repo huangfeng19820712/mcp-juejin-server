@@ -280,6 +280,7 @@ export class JuejinLoginManager {
       this.browser = browser;
       this.context = context;
       this.page = page;
+      this.attachCaptchaNetworkLog(context);
       page.on('close', () => {
         if (this.status === 'waiting' && this.page === page) {
           this.status = 'failed';
@@ -870,6 +871,33 @@ export class JuejinLoginManager {
     if (!dragged) {
       throw new Error('自动识别滑块失败：多次刷新后仍无法确定缺口位置，请手动拖动');
     }
+  }
+
+  /** 记录验证码校验请求/响应，便于排查风控到底收到了什么轨迹 */
+  private attachCaptchaNetworkLog(context: BrowserContext): void {
+    const isCaptcha = (url: string) =>
+      /captcha|verify|check|slide|turing|secsdk/i.test(url);
+    context.on('request', (request) => {
+      if (!isCaptcha(request.url())) return;
+      const body = request.postData() || '';
+      this.log.info(
+        `验证码请求 ${request.method()} ${request.url().slice(0, 120)} body=${body.slice(0, 600)}`,
+      );
+    });
+    context.on('response', (response) => {
+      const url = response.url();
+      if (!isCaptcha(url)) return;
+      void (async () => {
+        try {
+          const text = await response.text();
+          this.log.info(
+            `验证码响应 ${response.status()} ${url.slice(0, 120)} body=${text.slice(0, 600)}`,
+          );
+        } catch {
+          // 响应体可能不可读
+        }
+      })();
+    });
   }
 
   /** 点击验证码弹窗里的“刷新”按钮换一张图 */
