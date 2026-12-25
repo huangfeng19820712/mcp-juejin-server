@@ -148,6 +148,34 @@ function extractFirstH1(markdown: string): { title?: string; rest: string } {
   return { title, rest };
 }
 
+/** 提取正文开头第一张图片（用于没有 frontmatter cover 时自动作为封面） */
+function extractLeadingImageSrc(markdown: string): string | undefined {
+  const tokens = renderer.parse(markdown, {});
+  const firstInlineIndex = tokens.findIndex(
+    (token) =>
+      token.type === 'inline' &&
+      Array.isArray(token.children) &&
+      token.children.some(
+        (child) => child.type !== 'text' || child.content.trim().length > 0,
+      ),
+  );
+  if (firstInlineIndex < 0) return undefined;
+  if (tokens[firstInlineIndex - 1]?.type !== 'paragraph_open') return undefined;
+  const children = tokens[firstInlineIndex].children || [];
+  let index = 0;
+  while (
+    index < children.length &&
+    children[index].type === 'text' &&
+    !children[index].content.trim()
+  ) {
+    index += 1;
+  }
+  const first = children[index];
+  if (!first || first.type !== 'image') return undefined;
+  const src = first.attrGet('src');
+  return src && src.trim() ? src.trim() : undefined;
+}
+
 export function parseArticleContent(
   fileRelPath: string,
   rawContent: string,
@@ -193,6 +221,7 @@ export function parseArticleContent(
     data.image,
     data.featured_image,
     data.featuredImage,
+    extractLeadingImageSrc(markdown),
   );
 
   const metadata: ArticleMetadata = {

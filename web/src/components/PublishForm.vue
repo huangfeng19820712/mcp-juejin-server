@@ -291,7 +291,7 @@ async function submit(mode: 'draft' | 'publish') {
             class="link-btn"
             @click="cover = detail.metadata.cover || ''"
           >
-            使用 frontmatter 封面
+            使用默认封面
           </button>
         </div>
         <input
@@ -301,7 +301,7 @@ async function submit(mode: 'draft' | 'publish') {
           placeholder="仓库内图片路径或 https:// 图片地址"
         />
         <p class="field-hint">
-          当前文章 frontmatter 封面：{{ detail.metadata.cover || '无' }}
+          当前文章默认封面（frontmatter 或正文开头图片）：{{ detail.metadata.cover || '无' }}
         </p>
       </div>
 
