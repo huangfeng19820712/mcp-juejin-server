@@ -1121,6 +1121,26 @@ textarea {
   margin-top: 8px;
   font-size: 12px;
 }
+.import-state textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  font-size: 12px;
+  font-family: ui-monospace, monospace;
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 6px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.import-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: center;
+}
+.import-file-btn {
+  cursor: pointer;
+}
 
 .history-modal {
   width: min(680px, 100%);

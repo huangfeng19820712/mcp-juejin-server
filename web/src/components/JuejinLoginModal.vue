@@ -260,23 +260,38 @@ async function refreshQr() {
   }
 }
 
+const importText = ref('');
+
+async function submitStatePayload(payload: string) {
+  importMessage.value = '';
+  actionError.value = '';
+  try {
+    await api('/api/juejin/state', { method: 'POST', body: { state: payload } });
+    importMessage.value = '登录状态已导入，服务器浏览器将使用它登录掘金';
+    emit('success');
+  } catch (error) {
+    actionError.value = `导入失败：${(error as Error).message}`;
+  }
+}
+
 async function importStateFile(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
-  importMessage.value = '';
-  actionError.value = '';
   try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    await api('/api/juejin/state', { method: 'POST', body: { state: parsed } });
-    importMessage.value = '登录状态文件已导入';
-    emit('success');
-  } catch (error) {
-    actionError.value = `导入失败：${(error as Error).message}`;
+    await submitStatePayload(await file.text());
   } finally {
     input.value = '';
   }
+}
+
+async function importStateText() {
+  const text = importText.value.trim();
+  if (!text) {
+    actionError.value = '请先粘贴 cookie 或登录状态内容';
+    return;
+  }
+  await submitStatePayload(text);
 }
 
 async function close() {
@@ -375,12 +390,26 @@ onBeforeUnmount(() => {
 
         <p v-if="actionError" class="error-text">{{ actionError }}</p>
 
-        <details class="import-state">
-          <summary>登录页无法操作？导入本机登录状态文件（备用）</summary>
+        <details class="import-state" open>
+          <summary>在本地电脑登录掘金，把登录状态给服务器（推荐）</summary>
           <p class="field-hint">
-            在可打开浏览器的电脑上导出掘金的 Playwright storage state（juejin-storage-state.json），然后在这里上传。
+            在你自己的电脑浏览器上登录掘金后，任选一种方式把登录态交给服务器：
+            ① 用 Cookie-Editor 等扩展导出 juejin.cn 的 cookie（JSON），直接粘贴或上传；
+            ② 在掘金页面按 F12 → Network → 刷新 → 任意请求的 Request Headers 里复制整条
+            <code>cookie:</code> 后面的字符串粘贴进来（含 sessionid 等 httpOnly cookie 时用扩展导出更稳）。
           </p>
-          <input ref="fileEl" type="file" accept=".json,application/json" @change="importStateFile" />
+          <textarea
+            v-model="importText"
+            rows="4"
+            placeholder="粘贴 cookie 字符串（name=value; ...）或扩展导出的 JSON"
+          ></textarea>
+          <div class="import-actions">
+            <button class="btn btn-secondary" type="button" @click="importStateText">导入粘贴内容</button>
+            <label class="btn btn-ghost import-file-btn">
+              上传文件
+              <input ref="fileEl" type="file" accept=".json,.txt,application/json" @change="importStateFile" hidden />
+            </label>
+          </div>
           <p v-if="importMessage" class="success-text">{{ importMessage }}</p>
         </details>
       </div>

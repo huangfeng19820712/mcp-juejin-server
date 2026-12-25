@@ -213,6 +213,98 @@ async function writeStateFile(statePath: string, state: StorageState): Promise<v
   }
 }
 
+type RawCookie = Record<string, unknown>;
+
+function toPlaywrightCookie(raw: RawCookie): StorageState['cookies'][number] | null {
+  const name = String(raw.name ?? raw.key ?? '').trim();
+  const value = String(raw.value ?? '');
+  if (!name) return null;
+  let domain = String(raw.domain ?? '.juejin.cn').trim() || '.juejin.cn';
+  if (!domain.startsWith('.') && !domain.includes('.')) domain = `.${domain}`;
+  const sameSiteRaw = String(raw.sameSite ?? raw.same_site ?? '').toLowerCase();
+  let sameSite: 'Strict' | 'Lax' | 'None' = 'Lax';
+  if (sameSiteRaw.includes('none') || sameSiteRaw === 'no_restriction') sameSite = 'None';
+  else if (sameSiteRaw.includes('strict')) sameSite = 'Strict';
+  const rawExpires = Number(raw.expires ?? raw.expirationDate ?? -1);
+  const expires =
+    Number.isFinite(rawExpires) && rawExpires > 0
+      ? Math.floor(rawExpires)
+      : Math.floor(Date.now() / 1000) + 7 * 86400;
+  return {
+    name,
+    value,
+    domain,
+    path: String(raw.path ?? '/') || '/',
+    expires,
+    httpOnly: Boolean(raw.httpOnly ?? raw.httponly ?? false),
+    secure: Boolean(raw.secure ?? false),
+    sameSite,
+  };
+}
+
+function parseCookieString(text: string): StorageState['cookies'] {
+  const cookies = text
+    .split(/;\s+/)
+    .map((pair) => {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) return null;
+      return toPlaywrightCookie({
+        name: pair.slice(0, idx).trim(),
+        value: pair.slice(idx + 1).trim(),
+        domain: '.juejin.cn',
+      });
+    })
+    .filter((c): c is StorageState['cookies'][number] => c !== null);
+  if (cookies.length === 0) throw new Error('cookie 字符串解析结果为空');
+  return cookies;
+}
+
+/**
+ * 把多种来源的登录态统一成 Playwright storageState：
+ * - Playwright storage state（cookies + origins）
+ * - Cookie-Editor 等扩展导出的 cookie 数组
+ * - 直接粘贴的 cookie 请求头字符串（name=value; ...）
+ */
+function normalizeLoginState(input: unknown): StorageState {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      return normalizeLoginState(JSON.parse(trimmed));
+    }
+    return { cookies: parseCookieString(trimmed), origins: [] };
+  }
+  if (Array.isArray(input)) {
+    const cookies = input
+      .map((c) => toPlaywrightCookie(c as RawCookie))
+      .filter((c): c is StorageState['cookies'][number] => c !== null);
+    if (cookies.length === 0) throw new Error('未解析到任何 cookie');
+    return { cookies, origins: [] };
+  }
+  if (input && typeof input === 'object') {
+    const obj = input as Record<string, unknown>;
+    const rawCookies = Array.isArray(obj.cookies)
+      ? obj.cookies
+      : Array.isArray(obj.data)
+        ? obj.data
+        : null;
+    if (rawCookies) {
+      const cookies = rawCookies
+        .map((c) => toPlaywrightCookie(c as RawCookie))
+        .filter((c): c is StorageState['cookies'][number] => c !== null);
+      if (cookies.length === 0) throw new Error('未解析到任何 cookie');
+      return {
+        cookies,
+        origins: Array.isArray(obj.origins)
+          ? (obj.origins as StorageState['origins'])
+          : [],
+      };
+    }
+  }
+  throw new Error(
+    '无法识别的登录状态格式，请提供 Playwright storage state、cookie 数组或 cookie 字符串',
+  );
+}
+
 async function visibleWithin(locator: Locator, timeout: number): Promise<boolean> {
   try {
     await locator.first().waitFor({ state: 'visible', timeout });
@@ -1283,14 +1375,8 @@ export class JuejinLoginManager {
   }
 
   async importState(stateJson: unknown): Promise<void> {
-    if (!stateJson || typeof stateJson !== 'object') {
-      throw new Error('登录状态文件格式不正确');
-    }
-    const state = stateJson as Partial<StorageState>;
-    if (!Array.isArray(state.cookies) || !Array.isArray(state.origins)) {
-      throw new Error('登录状态文件缺少 cookies / origins 字段');
-    }
-    await writeStateFile(this.config.juejinStatePath, state as StorageState);
+    const state = normalizeLoginState(stateJson);
+    await writeStateFile(this.config.juejinStatePath, state);
     this.sessionSeq += 1;
     await this.closeBrowser();
     this.status = 'idle';
