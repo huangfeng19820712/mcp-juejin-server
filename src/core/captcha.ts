@@ -237,64 +237,152 @@ export class CaptchaSlider {
   }
 
   /**
-   * 生成模拟人类的滑块拖动轨迹：按住后分成 4 段缓慢移动，每段到达后保持按住停顿
-   * 约 1.2~1.7 秒，最后一段到达目标并停住后再松手。
-   * 字节验证码会检查按住时长与分段节奏，单段匀速或过快容易返回
-   * “操作过快，请慢一点[5014][502]”。
+   * 生成模拟人类的滑块拖动轨迹：
+   * - 按住后先短暂反应，再连续加速、减速，而不是一次性跳到终点；
+   * - 采样间隔 12~26ms 且随机抖动，轨迹中带有轻微纵向漂移和微小回退；
+   * - 中途只有 35~90ms 的短暂停顿，不会出现长时间死停；
+   * - 多数情况下会轻微超过目标 1~4px，停顿后缓慢回拉到缺口；
+   * - 到达后保持按住并轻微抖动，再松手提交。
+   * 总时长约 1.4~3.2 秒，随拖动距离变化。
    */
   generateHumanTrack(distance: number): TrackPoint[] {
     const target = Math.max(1, Math.round(distance));
     const track: TrackPoint[] = [];
-    let t = 40 + Math.round(Math.random() * 80);
+    const round1 = (value: number) => Math.round(value * 10) / 10;
+    const duration = Math.round(
+      clamp(900 + target * 5 + Math.random() * 500, 1400, 3200),
+    );
+    const overshoot =
+      Math.random() < 0.7
+        ? 1 + Math.random() * Math.min(4, Math.max(1.5, target * 0.02))
+        : 0;
+    const peak = target + overshoot;
+    const mainDuration = Math.round(duration * (overshoot > 0 ? 0.78 : 1));
+    const yPhase = Math.random() * Math.PI * 2;
+    const yAmp = 0.7 + Math.random() * 1.3;
+    const yDrift = (Math.random() * 2 - 1) * 1.6;
+    const noisePhase = Math.random() * Math.PI * 2;
 
-    const fractions = [0.26, 0.52, 0.78, 1].map((fraction, index, all) => {
-      if (index === 0 || index === all.length - 1) return fraction;
-      return fraction + (Math.random() * 2 - 1) * 0.03;
-    });
-    const yAmp = 0.4 + Math.random() * 0.8;
+    // 1~2 次很短的微停顿，模拟手指/鼠标中途的轻微迟滞
+    const pauses: Array<{ at: number; duration: number }> = [];
+    if (Math.random() < 0.65) {
+      pauses.push({ at: 0.18 + Math.random() * 0.58, duration: 35 + Math.random() * 90 });
+      if (Math.random() < 0.3) {
+        pauses.push({ at: 0.25 + Math.random() * 0.5, duration: 30 + Math.random() * 70 });
+      }
+    }
+    pauses.sort((a, b) => a.at - b.at);
+
+    const ease = (s: number) => {
+      // 峰值速度出现在行程约 45% 处，起步和收尾都自然减速
+      const u = Math.pow(clamp(s, 0, 1), 0.88);
+      return u * u * (3 - 2 * u);
+    };
+
+    let t = 0;
     let lastX = 0;
+    let pauseIndex = 0;
+    let pauseRemaining = 0;
 
-    for (let segment = 0; segment < fractions.length; segment += 1) {
-      const startX = lastX;
-      const endX =
-        segment === fractions.length - 1
-          ? target
-          : Math.max(startX + 1, Math.round(target * fractions[segment]));
-      const steps = 9 + Math.floor(Math.random() * 5);
-      const segmentDuration = 240 + Math.round(Math.random() * 190);
-      for (let i = 1; i <= steps; i += 1) {
-        const p = i / steps;
-        // 每一小段内部先快后慢，避免出现完全匀速的线段
-        const eased = 1 - Math.pow(1 - p, 2.2);
-        const x = Math.min(
-          endX,
-          Math.max(lastX, Math.round(startX + (endX - startX) * eased)),
-        );
+    while (t < mainDuration) {
+      const dt = 12 + Math.random() * 14;
+      t = Math.min(mainDuration, t + dt);
+      const s = t / mainDuration;
+      if (
+        pauseIndex < pauses.length &&
+        s >= pauses[pauseIndex].at &&
+        pauseRemaining <= 0
+      ) {
+        pauseRemaining = pauses[pauseIndex].duration;
+        pauseIndex += 1;
+      }
+      if (pauseRemaining > 0) {
+        pauseRemaining -= dt;
+        const x = clamp(lastX + (Math.random() * 2 - 1) * 0.25, 0, peak);
+        const y =
+          Math.sin(s * Math.PI * 1.5 + yPhase) * yAmp +
+          yDrift * s +
+          (Math.random() * 2 - 1) * 0.35;
+        track.push({ x: round1(x), y: round1(y), t: Math.round(t) });
         lastX = x;
-        t += Math.round(
-          clamp(
-            (segmentDuration / steps) * (0.75 + Math.random() * 0.5),
-            22,
-            80,
-          ),
-        );
-        const jitterY =
-          i === steps
-            ? 0
-            : Math.sin((x + segment * 11) * 0.045) * yAmp +
-              (Math.random() * 2 - 1) * 0.45;
-        track.push({ x, y: Number(jitterY.toFixed(2)), t });
+        continue;
       }
-      if (lastX !== endX) {
-        lastX = endX;
-        t += 28 + Math.round(Math.random() * 18);
-        track.push({ x: endX, y: 0, t });
+
+      const eased = ease(s);
+      const smoothNoise =
+        Math.sin(s * Math.PI * 3 + noisePhase) * 0.55 +
+        (Math.random() * 2 - 1) * 0.3;
+      let x = peak * eased + smoothNoise * (s < 0.08 || s > 0.92 ? 0.35 : 1);
+      x = clamp(x, 0, peak);
+      if (s >= 1) x = peak;
+      // 允许极小的回退，但不允许明显倒退
+      if (x < lastX - 0.6) x = lastX - 0.6;
+      const y =
+        Math.sin(s * Math.PI * 1.5 + yPhase) * yAmp +
+        yDrift * s +
+        (Math.random() * 2 - 1) * 0.35;
+      track.push({ x: round1(x), y: round1(y), t: Math.round(t) });
+      lastX = x;
+    }
+
+    if (track.length === 0 || track[track.length - 1].x < peak - 0.2) {
+      t += 18 + Math.random() * 14;
+      track.push({
+        x: round1(peak),
+        y: round1((Math.random() * 2 - 1) * 0.4),
+        t: Math.round(t),
+      });
+    }
+
+    if (overshoot > 0) {
+      // 超过目标后短暂停住，再缓慢回拉
+      const hold = 60 + Math.random() * 110;
+      const holdSteps = Math.max(2, Math.round(hold / 22));
+      for (let i = 1; i <= holdSteps; i += 1) {
+        t += hold / holdSteps;
+        track.push({
+          x: round1(peak + (Math.random() * 2 - 1) * 0.35),
+          y: round1((Math.random() * 2 - 1) * 0.5),
+          t: Math.round(t),
+        });
       }
-      // 保持按住停顿；最后一段的停顿就是松手前的终点停留
-      t +=
-        (segment === fractions.length - 1 ? 1250 : 1150) +
-        Math.round(Math.random() * 500);
-      track.push({ x: endX, y: 0, t });
+      const corrSteps = 5 + Math.floor(Math.random() * 5);
+      const corrDuration = 130 + Math.random() * 180;
+      for (let i = 1; i <= corrSteps; i += 1) {
+        const p = i / corrSteps;
+        const eased = 1 - Math.pow(1 - p, 2);
+        t += corrDuration / corrSteps;
+        track.push({
+          x: round1(peak + (target - peak) * eased),
+          y: round1((Math.random() * 2 - 1) * 0.45),
+          t: Math.round(t),
+        });
+      }
+      if (Math.random() < 0.45) {
+        t += 35 + Math.random() * 55;
+        track.push({
+          x: round1(target - 0.6),
+          y: round1((Math.random() * 2 - 1) * 0.3),
+          t: Math.round(t),
+        });
+        t += 45 + Math.random() * 65;
+        track.push({ x: target, y: 0, t: Math.round(t) });
+      }
+    }
+
+    // 到达目标后保持按住并轻微抖动，再松手
+    const finalHold = 120 + Math.random() * 180;
+    const finalSteps = 2 + Math.floor(Math.random() * 3);
+    for (let i = 1; i <= finalSteps; i += 1) {
+      t += finalHold / finalSteps;
+      track.push({
+        x:
+          i === finalSteps
+            ? target
+            : round1(target + (Math.random() * 2 - 1) * 0.3),
+        y: i === finalSteps ? 0 : round1((Math.random() * 2 - 1) * 0.35),
+        t: Math.round(t),
+      });
     }
     return track;
   }
@@ -325,26 +413,48 @@ export class CaptchaSlider {
     if (!box) throw new Error('未找到滑块拖动手柄位置');
     const startX = box.x + box.width / 2;
     const startY = box.y + box.height / 2;
-    await page.mouse.move(startX, startY);
-    await page.waitForTimeout(220 + Math.round(Math.random() * 220));
+
+    // 先把指针从附近自然移动到滑块按钮，而不是瞬移
+    const approachX = startX - (18 + Math.random() * 28);
+    const approachY = startY - (8 + Math.random() * 16);
+    await page.mouse.move(approachX, approachY);
+    await page.waitForTimeout(120 + Math.round(Math.random() * 160));
+    await page.mouse.move(startX, startY, {
+      steps: 6 + Math.floor(Math.random() * 5),
+    });
+    await page.waitForTimeout(100 + Math.round(Math.random() * 140));
     // 按下前轻微抖动一下，模拟真实指针定位
     await page.mouse.move(
-      startX + (Math.random() * 2 - 1) * 1.2,
-      startY + (Math.random() * 2 - 1) * 0.8,
+      startX + (Math.random() * 2 - 1) * 0.8,
+      startY + (Math.random() * 2 - 1) * 0.6,
     );
-    await page.waitForTimeout(60 + Math.round(Math.random() * 80));
+    await page.waitForTimeout(60 + Math.round(Math.random() * 90));
     await page.mouse.down();
     try {
-      // 按下后先停住 0.35~0.65 秒再开始拖动
-      await page.waitForTimeout(350 + Math.round(Math.random() * 300));
-      let previousT = 0;
-      for (const point of track) {
-        const wait = clamp(point.t - previousT, 0, 2600);
-        previousT = point.t;
-        if (wait > 0) await page.waitForTimeout(wait);
+      // 按下后先短暂反应再开始拖动
+      await page.waitForTimeout(140 + Math.round(Math.random() * 180));
+      const dragStart = Date.now();
+      let index = 0;
+      while (index < track.length) {
+        const due = track[index].t;
+        const elapsed = Date.now() - dragStart;
+        if (elapsed < due) {
+          await page.waitForTimeout(Math.min(due - elapsed, 120));
+          continue;
+        }
+        // 按真实时间推进：如果页面渲染较慢，就跳到当前时刻应到达的位置，
+        // 避免整段拖动被拉长成十几秒的卡顿轨迹
+        let pick = index;
+        const now = Date.now() - dragStart;
+        while (pick + 1 < track.length && track[pick + 1].t <= now) {
+          pick += 1;
+        }
+        const point = track[pick];
         await page.mouse.move(startX + point.x, startY + point.y, { steps: 1 });
+        index = pick + 1;
       }
-      await page.waitForTimeout(140 + Math.round(Math.random() * 140));
+      // 到达终点后再按住一小会儿才松手
+      await page.waitForTimeout(80 + Math.round(Math.random() * 100));
     } finally {
       await page.mouse.up().catch(() => undefined);
     }

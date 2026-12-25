@@ -88,7 +88,7 @@ printf '%s' 'enc:v1:...' | npm run credential -- decrypt --key-file /etc/blog-pu
 
 - `APP_PASSWORD` 支持 `scrypt$...` 哈希或明文；配置为哈希后服务端只做单向校验，无法从配置文件还原密码。
 - `JUEJIN_USERNAME` / `JUEJIN_PASSWORD` 以 `enc:v1:` 开头时，服务启动时会用 `CREDENTIAL_KEY_FILE` 指向的 32 字节密钥按 AES-256-GCM 解密；明文值仍兼容，但建议不要使用。
-- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会读取 `getBoundingClientRect()` 得到的实际显示尺寸/相对位置，用滑块 PNG 的 alpha 轮廓在背景暗区中匹配阴影缺口并换算 CSS 拖动距离，再分 4 段缓慢拖动滑块，每段保持按住停顿约 1.2~1.7 秒，到达后再停住才松手；遇到掘金明确返回“操作过快[5014][502]”时会停止自动重试并保留页面供手动拖动或扫码。
+- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会读取 `getBoundingClientRect()` 得到的实际显示尺寸/相对位置，用滑块 PNG 的 alpha 轮廓在背景暗区中匹配阴影缺口并换算 CSS 拖动距离，再用接近真人的连续轨迹拖动滑块：随机采样间隔、先加速后减速、轻微纵向漂移和短暂停顿、多数情况下轻微超过目标再缓慢回拉、到达后轻抖再松手，不再分段长时间死停。遇到掘金明确返回“操作过快[5014][502]”时会停止自动重试并保留页面供手动拖动或扫码；若滑块已离开起点则不会再按初始位置重复自动拖动。
 - 修改 `APP_PASSWORD`、`JUEJIN_*` 或密钥后需要执行 `systemctl restart blog-publisher`。
 
 ## 本地开发

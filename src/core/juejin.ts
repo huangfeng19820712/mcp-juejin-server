@@ -309,6 +309,7 @@ export class JuejinLoginManager {
           if (await visibleWithin(accountInput, 2500)) {
             await accountInput.fill(username);
             filledAccount = true;
+            await page.waitForTimeout(250 + Math.round(Math.random() * 350));
           }
         }
         const passwordInput = page
@@ -317,6 +318,7 @@ export class JuejinLoginManager {
         if (await visibleWithin(passwordInput, 2500)) {
           await passwordInput.fill(password);
           filledPassword = true;
+          await page.waitForTimeout(200 + Math.round(Math.random() * 300));
         }
       } catch (error) {
         this.log.warn(`预填掘金登录表单失败: ${(error as Error).message}`);
@@ -369,6 +371,24 @@ export class JuejinLoginManager {
       }
     }
     return null;
+  }
+
+  /** 判断当前验证码的滑块是否还在起点（用于区分新刷新出来的验证码和失败后停在终点的滑块） */
+  private async isCaptchaSliderAtStart(frame: Frame): Promise<boolean> {
+    try {
+      const bg = frame.locator('img#captcha_verify_image, #captcha_verify_image').first();
+      const slide = frame
+        .locator('img#captcha-verify_img_slide, #captcha-verify_img_slide')
+        .first();
+      const [bgBox, slideBox] = await Promise.all([
+        bg.boundingBox(),
+        slide.boundingBox(),
+      ]);
+      if (!bgBox || !slideBox) return false;
+      return slideBox.x - bgBox.x <= 3;
+    } catch {
+      return false;
+    }
   }
 
   private async waitForCaptchaFrame(page: Page, timeoutMs: number): Promise<Frame | null> {
@@ -695,6 +715,11 @@ export class JuejinLoginManager {
         `背景原图=${geometry.backgroundNaturalWidth}x${geometry.backgroundNaturalHeight}, ` +
         `滑块显示=${geometry.slideDisplayWidth.toFixed(2)}x${geometry.slideDisplayHeight.toFixed(2)}`,
     );
+    if (geometry.slideLeft > 2) {
+      throw new Error(
+        `滑块已离开起点（left=${geometry.slideLeft.toFixed(1)}px），无法按初始位置重新计算拖动距离，请手动刷新验证码或手动拖动`,
+      );
+    }
 
     const bgBuffer = await this.fetchCaptchaImage(
       page,
@@ -742,9 +767,18 @@ export class JuejinLoginManager {
         );
       }
 
+      // 识别完成后稍作停顿，模拟人看到验证码后的反应时间
+      await page.waitForTimeout(650 + Math.round(Math.random() * 900));
+      if (seq !== this.sessionSeq) return;
+
       const dragHandle = await this.findCaptchaDragHandle(frame, slideLocator);
       const track = this.captchaSolver.generateHumanTrack(match.offset);
+      const dragStartedAt = Date.now();
       await this.captchaSolver.dragSliderWithTrack(page, dragHandle, track);
+      this.log.info(
+        `滑块拖动完成: 轨迹点=${track.length}, 计划时长=${track[track.length - 1].t}ms, ` +
+          `实际耗时=${Date.now() - dragStartedAt}ms`,
+      );
       await page.waitForTimeout(1400);
       const rejection = await this.getCaptchaRejectionText(frame, page);
       if (rejection) {
@@ -807,6 +841,9 @@ export class JuejinLoginManager {
   private async runAutoLogin(seq: number, page: Page): Promise<void> {
     try {
       if (!this.isPageActive(seq, page)) return;
+      // 预填完成后不要立刻点击登录，留出接近真人的操作间隔
+      await page.waitForTimeout(700 + Math.round(Math.random() * 900));
+      if (!this.isPageActive(seq, page)) return;
       const loginButton = await this.findLoginButton(page);
       if (!loginButton) {
         this.message = '自动登录失败：未找到登录按钮，请手动点击登录或扫码登录';
@@ -846,6 +883,16 @@ export class JuejinLoginManager {
           try {
             await this.handleSliderCaptcha(page, seq);
             await page.waitForTimeout(1800);
+            const stillFrame = await this.captchaFrameNow(page);
+            if (stillFrame) {
+              const atStart = await this.isCaptchaSliderAtStart(stillFrame);
+              if (!atStart) {
+                this.message =
+                  '自动拖动后验证码仍未通过，滑块已停在目标位置；请手动刷新验证码或使用扫码登录';
+                this.log.warn(this.message);
+                return;
+              }
+            }
             this.message = '已自动拖动滑块，等待验证结果...';
           } catch (error) {
             this.message = `自动处理滑块验证码失败: ${(error as Error).message}。可在登录画面中手动拖动滑块`;
