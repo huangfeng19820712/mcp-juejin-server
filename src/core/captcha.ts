@@ -414,7 +414,17 @@ export class CaptchaSlider {
     const startX = box.x + box.width / 2;
     const startY = box.y + box.height / 2;
 
-    // 先把指针从附近自然移动到滑块按钮，而不是瞬移
+    // 先在验证码区域附近移动几下指针，让风控 SDK 收到连续的 mousemove
+    for (let i = 0; i < 2 + Math.floor(Math.random() * 2); i += 1) {
+      await page.mouse.move(
+        startX - 40 - Math.random() * 60,
+        startY - 30 - Math.random() * 40,
+        { steps: 4 + Math.floor(Math.random() * 6) },
+      );
+      await page.waitForTimeout(90 + Math.round(Math.random() * 160));
+    }
+
+    // 再把指针从附近自然移动到滑块按钮，而不是瞬移
     const approachX = startX - (18 + Math.random() * 28);
     const approachY = startY - (8 + Math.random() * 16);
     await page.mouse.move(approachX, approachY);

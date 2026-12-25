@@ -90,9 +90,68 @@ async function launchBrowser(config: AppConfig): Promise<Browser> {
   return chromium.launch({
     headless: config.playwrightHeadless,
     args: BROWSER_ARGS,
-    slowMo: 20,
+    // 不依赖 slowMo 制造节奏，拖动轨迹由 generateHumanTrack 精确控制
+    slowMo: 0,
   });
 }
+
+/** 抹掉常见的自动化/无头痕迹，降低字节验证码风控概率 */
+const STEALTH_INIT_SCRIPT = `
+(() => {
+  const patch = (obj, key, value) => {
+    try { Object.defineProperty(obj, key, { get: () => value, configurable: true }); } catch {}
+  };
+  patch(Navigator.prototype, 'webdriver', false);
+  patch(navigator, 'webdriver', false);
+  patch(navigator, 'hardwareConcurrency', 8);
+  patch(navigator, 'deviceMemory', 8);
+  patch(navigator, 'languages', ['zh-CN', 'zh']);
+  patch(navigator, 'platform', 'Linux x86_64');
+  try {
+    Object.defineProperty(navigator, 'plugins', {
+      get: () => {
+        const arr = [
+          { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer' },
+          { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai' },
+          { name: 'Native Client', filename: 'internal-nacl-plugin' },
+        ];
+        arr.item = (i) => arr[i];
+        arr.namedItem = (n) => arr.find((p) => p.name === n) || null;
+        arr.refresh = () => {};
+        return arr;
+      },
+      configurable: true,
+    });
+  } catch {}
+  try {
+    if (!window.chrome) window.chrome = {};
+    if (!window.chrome.runtime) window.chrome.runtime = {};
+  } catch {}
+  try {
+    const originalQuery = navigator.permissions && navigator.permissions.query;
+    if (originalQuery) {
+      navigator.permissions.query = (desc) =>
+        desc && desc.name === 'notifications'
+          ? Promise.resolve({ state: Notification.permission })
+          : originalQuery.call(navigator.permissions, desc);
+    }
+  } catch {}
+  try {
+    const getParameter = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function (name) {
+      if (name === 37445) return 'Google Inc. (NVIDIA)';
+      if (name === 37446) return 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)';
+      return getParameter.call(this, name);
+    };
+    const getParameter2 = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (name) {
+      if (name === 37445) return 'Google Inc. (NVIDIA)';
+      if (name === 37446) return 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)';
+      return getParameter2.call(this, name);
+    };
+  } catch {}
+})();
+`;
 
 async function newSessionContext(
   browser: Browser,
@@ -106,7 +165,9 @@ async function newSessionContext(
   if (storageStatePath) {
     options.storageState = storageStatePath;
   }
-  return browser.newContext(options);
+  const context = await browser.newContext(options);
+  await context.addInitScript(STEALTH_INIT_SCRIPT).catch(() => undefined);
+  return context;
 }
 
 async function writeStateFile(statePath: string, state: StorageState): Promise<void> {
