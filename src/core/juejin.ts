@@ -710,106 +710,119 @@ export class JuejinLoginManager {
     await bgLocator.waitFor({ state: 'attached', timeout: 8_000 });
     await slideLocator.waitFor({ state: 'attached', timeout: 8_000 });
 
-    let bgInfo: CaptchaImageInfo | null = null;
-    let slideInfo: CaptchaImageInfo | null = null;
-    const loadDeadline = Date.now() + 10_000;
-    while (Date.now() < loadDeadline) {
+    // 置信度不足或滑块未复位时自动点击“刷新”换一张验证码再识别，最多 3 轮
+    const maxRounds = 3;
+    let dragged = false;
+    for (let round = 1; round <= maxRounds && !dragged; round += 1) {
       if (seq !== this.sessionSeq) return;
-      try {
-        const [bg, slide] = await Promise.all([
-          this.readCaptchaImageInfo(bgLocator),
-          this.readCaptchaImageInfo(slideLocator),
-        ]);
-        bgInfo = bg;
-        slideInfo = slide;
-        if (
-          bg.src &&
-          slide.src &&
-          bg.complete &&
-          slide.complete &&
-          bg.naturalWidth > 0 &&
-          slide.naturalWidth > 0 &&
-          bg.width > 0 &&
-          bg.height > 0 &&
-          slide.width > 0 &&
-          slide.height > 0
-        ) {
-          break;
-        }
-      } catch {
-        // iframe 或图片可能仍在加载/切换
+      if (round > 1) {
+        this.log.info(
+          `识别不清晰或滑块未复位，自动点击刷新验证码后重试（第 ${round}/${maxRounds} 次）...`,
+        );
+        await this.refreshCaptcha(frame, page);
       }
-      await page.waitForTimeout(200).catch(() => undefined);
-    }
-    if (!bgInfo || !slideInfo || !bgInfo.src || !slideInfo.src) {
-      throw new Error('验证码图片地址为空，可能图片尚未加载完成');
-    }
-    if (
-      !bgInfo.complete ||
-      !slideInfo.complete ||
-      bgInfo.width <= 0 ||
-      bgInfo.height <= 0 ||
-      slideInfo.width <= 0 ||
-      slideInfo.height <= 0
-    ) {
-      throw new Error('验证码图片尚未加载完成或尺寸无效');
-    }
 
-    const geometry: CaptchaGeometry = {
-      slideTop: slideInfo.top - bgInfo.top,
-      slideLeft: slideInfo.left - bgInfo.left,
-      backgroundDisplayWidth: bgInfo.width,
-      backgroundDisplayHeight: bgInfo.height,
-      slideDisplayWidth: slideInfo.width,
-      slideDisplayHeight: slideInfo.height,
-      backgroundNaturalWidth: bgInfo.naturalWidth,
-      backgroundNaturalHeight: bgInfo.naturalHeight,
-      slideNaturalWidth: slideInfo.naturalWidth,
-      slideNaturalHeight: slideInfo.naturalHeight,
-    };
-    if (!Number.isFinite(geometry.slideTop) || !Number.isFinite(geometry.slideLeft)) {
-      throw new Error('无法计算滑块相对背景图的位置');
-    }
-    this.log.info(
-      `滑块验证码参数: top=${geometry.slideTop.toFixed(2)}px, left=${geometry.slideLeft.toFixed(2)}px, ` +
-        `背景显示=${geometry.backgroundDisplayWidth.toFixed(2)}x${geometry.backgroundDisplayHeight.toFixed(2)}, ` +
-        `背景原图=${geometry.backgroundNaturalWidth}x${geometry.backgroundNaturalHeight}, ` +
-        `滑块显示=${geometry.slideDisplayWidth.toFixed(2)}x${geometry.slideDisplayHeight.toFixed(2)}`,
-    );
-    if (geometry.slideLeft > 2) {
-      throw new Error(
-        `滑块已离开起点（left=${geometry.slideLeft.toFixed(1)}px），无法按初始位置重新计算拖动距离，请手动刷新验证码或手动拖动`,
+      let bgInfo: CaptchaImageInfo | null = null;
+      let slideInfo: CaptchaImageInfo | null = null;
+      const loadDeadline = Date.now() + 10_000;
+      while (Date.now() < loadDeadline) {
+        if (seq !== this.sessionSeq) return;
+        try {
+          const [bg, slide] = await Promise.all([
+            this.readCaptchaImageInfo(bgLocator),
+            this.readCaptchaImageInfo(slideLocator),
+          ]);
+          bgInfo = bg;
+          slideInfo = slide;
+          if (
+            bg.src &&
+            slide.src &&
+            bg.complete &&
+            slide.complete &&
+            bg.naturalWidth > 0 &&
+            slide.naturalWidth > 0 &&
+            bg.width > 0 &&
+            bg.height > 0 &&
+            slide.width > 0 &&
+            slide.height > 0
+          ) {
+            break;
+          }
+        } catch {
+          // iframe 或图片可能仍在加载/切换
+        }
+        await page.waitForTimeout(200).catch(() => undefined);
+      }
+      if (!bgInfo || !slideInfo || !bgInfo.src || !slideInfo.src) {
+        throw new Error('验证码图片地址为空，可能图片尚未加载完成');
+      }
+      if (
+        !bgInfo.complete ||
+        !slideInfo.complete ||
+        bgInfo.width <= 0 ||
+        bgInfo.height <= 0 ||
+        slideInfo.width <= 0 ||
+        slideInfo.height <= 0
+      ) {
+        throw new Error('验证码图片尚未加载完成或尺寸无效');
+      }
+
+      const geometry: CaptchaGeometry = {
+        slideTop: slideInfo.top - bgInfo.top,
+        slideLeft: slideInfo.left - bgInfo.left,
+        backgroundDisplayWidth: bgInfo.width,
+        backgroundDisplayHeight: bgInfo.height,
+        slideDisplayWidth: slideInfo.width,
+        slideDisplayHeight: slideInfo.height,
+        backgroundNaturalWidth: bgInfo.naturalWidth,
+        backgroundNaturalHeight: bgInfo.naturalHeight,
+        slideNaturalWidth: slideInfo.naturalWidth,
+        slideNaturalHeight: slideInfo.naturalHeight,
+      };
+      if (!Number.isFinite(geometry.slideTop) || !Number.isFinite(geometry.slideLeft)) {
+        throw new Error('无法计算滑块相对背景图的位置');
+      }
+      this.log.info(
+        `滑块验证码参数: top=${geometry.slideTop.toFixed(2)}px, left=${geometry.slideLeft.toFixed(2)}px, ` +
+          `背景显示=${geometry.backgroundDisplayWidth.toFixed(2)}x${geometry.backgroundDisplayHeight.toFixed(2)}, ` +
+          `背景原图=${geometry.backgroundNaturalWidth}x${geometry.backgroundNaturalHeight}, ` +
+          `滑块显示=${geometry.slideDisplayWidth.toFixed(2)}x${geometry.slideDisplayHeight.toFixed(2)}`,
       );
-    }
 
-    const bgBuffer = await this.fetchCaptchaImage(
-      page,
-      frame.url(),
-      bgInfo.src,
-      bgLocator,
-    );
-    const slideBuffer = await this.fetchCaptchaImage(
-      page,
-      frame.url(),
-      slideInfo.src,
-      slideLocator,
-    );
+      if (geometry.slideLeft > 2) {
+        if (round >= maxRounds) {
+          throw new Error(
+            `滑块已离开起点（left=${geometry.slideLeft.toFixed(1)}px），且刷新后仍未复位，请手动拖动`,
+          );
+        }
+        continue;
+      }
 
-    let match: SliderMatchResult | null = null;
-    let savedDebugDir: string | null = null;
-    try {
-      match = await this.captchaSolver.getSliderOffsetFromBuffers(
+      const bgBuffer = await this.fetchCaptchaImage(
+        page,
+        frame.url(),
+        bgInfo.src,
+        bgLocator,
+      );
+      const slideBuffer = await this.fetchCaptchaImage(
+        page,
+        frame.url(),
+        slideInfo.src,
+        slideLocator,
+      );
+
+      const match = await this.captchaSolver.getSliderOffsetFromBuffers(
         bgBuffer,
         slideBuffer,
         geometry,
       );
-      savedDebugDir = await this.saveCaptchaDebugSample({
+      await this.saveCaptchaDebugSample({
         seq,
         bgBuffer,
         slideBuffer,
         geometry,
         match,
-        reason: 'matched',
+        reason: `round${round}`,
       });
       this.log.info(
         `滑块验证码识别完成: 目标x=${match.bestX}/${match.backgroundWidth}, 目标y=${match.bestY}, ` +
@@ -819,13 +832,16 @@ export class JuejinLoginManager {
       );
       if (seq !== this.sessionSeq) return;
 
-      if (
+      const lowConfidence =
         match.confidence < MIN_CAPTCHA_CONFIDENCE ||
-        match.margin < MIN_CAPTCHA_MARGIN
-      ) {
-        throw new Error(
-          `识别置信度不足（置信度=${match.confidence.toFixed(3)}，与次优候选差距=${match.margin.toFixed(3)}），已保留页面供手动拖动`,
-        );
+        match.margin < MIN_CAPTCHA_MARGIN;
+      if (lowConfidence) {
+        if (round >= maxRounds) {
+          throw new Error(
+            `识别置信度不足（置信度=${match.confidence.toFixed(3)}，与次优候选差距=${match.margin.toFixed(3)}），已自动刷新 ${maxRounds} 次仍不清晰，请手动拖动`,
+          );
+        }
+        continue;
       }
 
       // 识别完成后稍作停顿，模拟人看到验证码后的反应时间
@@ -840,6 +856,7 @@ export class JuejinLoginManager {
         `滑块拖动完成: 轨迹点=${track.length}, 计划时长=${track[track.length - 1].t}ms, ` +
           `实际耗时=${Date.now() - dragStartedAt}ms`,
       );
+      dragged = true;
       await page.waitForTimeout(1400);
       const rejection = await this.getCaptchaRejectionText(frame, page);
       if (rejection) {
@@ -848,21 +865,30 @@ export class JuejinLoginManager {
         );
       }
       await page.waitForTimeout(1100);
-    } catch (error) {
-      if (!savedDebugDir) {
-        savedDebugDir = await this.saveCaptchaDebugSample({
-          seq,
-          bgBuffer,
-          slideBuffer,
-          geometry,
-          match,
-          reason: `error: ${(error as Error).message}`,
-        });
+    }
+
+    if (!dragged) {
+      throw new Error('自动识别滑块失败：多次刷新后仍无法确定缺口位置，请手动拖动');
+    }
+  }
+
+  /** 点击验证码弹窗里的“刷新”按钮换一张图 */
+  private async refreshCaptcha(frame: Frame, page: Page): Promise<void> {
+    const candidates = [
+      frame.locator('.vc-captcha-refresh').first(),
+      frame.locator('.captcha-refresh').first(),
+      frame.locator('text=刷新').first(),
+    ];
+    for (const locator of candidates) {
+      try {
+        if ((await locator.count()) === 0) continue;
+        if (!(await locator.isVisible().catch(() => false))) continue;
+        await locator.click();
+        await page.waitForTimeout(900);
+        return;
+      } catch {
+        // 尝试下一个选择器
       }
-      if (savedDebugDir) {
-        this.log.warn(`验证码调试样本已保存: ${savedDebugDir}`);
-      }
-      throw error;
     }
   }
 
