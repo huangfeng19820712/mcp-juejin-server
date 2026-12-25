@@ -88,7 +88,7 @@ printf '%s' 'enc:v1:...' | npm run credential -- decrypt --key-file /etc/blog-pu
 
 - `APP_PASSWORD` 支持 `scrypt$...` 哈希或明文；配置为哈希后服务端只做单向校验，无法从配置文件还原密码。
 - `JUEJIN_USERNAME` / `JUEJIN_PASSWORD` 以 `enc:v1:` 开头时，服务启动时会用 `CREDENTIAL_KEY_FILE` 指向的 32 字节密钥按 AES-256-GCM 解密；明文值仍兼容，但建议不要使用。
-- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会按 Windows 版本相同思路自动识别缺口并生成类人轨迹拖动滑块（最多自动尝试 2 次，失败后保留页面供手动拖动或扫码）。
+- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会读取 `getBoundingClientRect()` 得到的实际显示尺寸/相对位置，用滑块 PNG 的 alpha 轮廓在背景暗区中匹配阴影缺口并换算 CSS 拖动距离，再生成类人轨迹拖动滑块（最多自动尝试 2 次；置信度低或失败时保留页面供手动拖动或扫码）。
 - 修改 `APP_PASSWORD`、`JUEJIN_*` 或密钥后需要执行 `systemctl restart blog-publisher`。
 
 ## 本地开发
@@ -189,6 +189,6 @@ journalctl -u blog-publisher -f
 
 ## 注意事项
 
-- 掘金页面结构可能变化。如果发布任务或自动登录/滑块识别在某个步骤失败，请查看任务面板错误、登录弹窗中的提示和 `DATA_DIR/screenshots/` 中的失败截图，必要时调整 `src/core/juejin.ts` 或 `src/core/captcha.ts` 中的选择器/匹配参数。
+- 掘金页面结构可能变化。如果发布任务或自动登录/滑块识别在某个步骤失败，请查看任务面板错误、登录弹窗中的提示和 `DATA_DIR/screenshots/` 中的失败截图；滑块识别的背景图、滑块图、候选框调试图和参数会保存在 `DATA_DIR/captcha-samples/`（权限 `700`/`600`，仅保留最近 30 次），便于离线排查或回归。必要时调整 `src/core/juejin.ts` 或 `src/core/captcha.ts` 中的选择器/匹配参数。
 - 服务器上的博客仓库副本会被 `git reset --hard` 同步，请勿在服务器副本上手动改文件。
 - 本服务面向个人使用，登录态和发布能力都较高，请不要把端口暴露到公网；如需公网访问，请放在 HTTPS 反向代理和额外访问控制之后，并设置 `COOKIE_SECURE=true`。

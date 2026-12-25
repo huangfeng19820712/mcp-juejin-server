@@ -24,6 +24,7 @@ export interface AppConfig {
   port: number;
   dataDir: string;
   screenshotsDir: string;
+  captchaSamplesDir: string;
   dbPath: string;
   juejinStatePath: string;
 
@@ -125,6 +126,7 @@ export function loadConfig(): AppConfig {
     port: envInt('PORT', 3000),
     dataDir,
     screenshotsDir: path.join(dataDir, 'screenshots'),
+    captchaSamplesDir: path.join(dataDir, 'captcha-samples'),
     dbPath: path.join(dataDir, 'app.sqlite'),
     juejinStatePath: path.join(dataDir, 'juejin-state.json'),
 
@@ -159,4 +161,5 @@ export function loadConfig(): AppConfig {
 export async function ensureRuntimeDirs(config: AppConfig): Promise<void> {
   await fs.promises.mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   await fs.promises.mkdir(config.screenshotsDir, { recursive: true, mode: 0o700 });
+  await fs.promises.mkdir(config.captchaSamplesDir, { recursive: true, mode: 0o700 });
 }

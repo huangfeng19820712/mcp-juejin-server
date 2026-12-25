@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import sharp from 'sharp';
 import {
   chromium,
   type Browser,
@@ -14,7 +15,12 @@ import {
 type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 import type { AppConfig } from '../server/config.js';
 import type { Logger } from '../server/log.js';
-import { CaptchaSlider } from './captcha.js';
+import {
+  CaptchaSlider,
+  MIN_CAPTCHA_CONFIDENCE,
+  MIN_CAPTCHA_MARGIN,
+  type SliderMatchResult,
+} from './captcha.js';
 
 const HOME_URL = 'https://juejin.cn/';
 const LOGIN_COOKIE_NAMES = new Set([
@@ -33,6 +39,52 @@ const BROWSER_ARGS = [
   '--disable-features=VizDisplayCompositor',
   '--lang=zh-CN',
 ];
+
+interface CaptchaImageInfo {
+  src: string;
+  complete: boolean;
+  naturalWidth: number;
+  naturalHeight: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface CaptchaGeometry {
+  /** 滑块图片顶部相对背景图顶部的偏移（CSS 像素） */
+  slideTop: number;
+  /** 滑块图片左侧相对背景图左侧的初始偏移（CSS 像素） */
+  slideLeft: number;
+  backgroundDisplayWidth: number;
+  backgroundDisplayHeight: number;
+  slideDisplayWidth: number;
+  slideDisplayHeight: number;
+  backgroundNaturalWidth: number;
+  backgroundNaturalHeight: number;
+  slideNaturalWidth: number;
+  slideNaturalHeight: number;
+}
+
+function imageExtension(buffer: Buffer): string {
+  if (buffer.length >= 8 && buffer.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') {
+    return 'png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpg';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  if (buffer.length >= 3 && buffer.subarray(0, 3).toString('ascii') === 'GIF') {
+    return 'gif';
+  }
+  return 'bin';
+}
 
 async function launchBrowser(config: AppConfig): Promise<Browser> {
   return chromium.launch({
@@ -400,10 +452,133 @@ export class JuejinLoginManager {
     }
   }
 
+  private async readCaptchaImageInfo(locator: Locator): Promise<CaptchaImageInfo> {
+    return locator.evaluate((element) => {
+      const img = element as HTMLImageElement;
+      const rect = img.getBoundingClientRect();
+      return {
+        src: img.currentSrc || img.src || img.getAttribute('src') || '',
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  }
+
+  private async findCaptchaDragHandle(
+    frame: Frame,
+    fallback: Locator,
+  ): Promise<Locator> {
+    const selectors = [
+      '.captcha-slider-btn',
+      '.dragger-item',
+      '.secsdk-captcha-drag-icon',
+      '.captcha-slider-box',
+    ];
+    for (const selector of selectors) {
+      try {
+        const locator = frame.locator(selector).first();
+        if ((await locator.count()) === 0) continue;
+        if (!(await locator.isVisible().catch(() => false))) continue;
+        const box = await locator.boundingBox();
+        if (box && box.width > 4 && box.height > 4) return locator;
+      } catch {
+        // 继续尝试下一个选择器
+      }
+    }
+    return fallback;
+  }
+
+  private async saveCaptchaDebugSample(params: {
+    seq: number;
+    bgBuffer: Buffer;
+    slideBuffer: Buffer;
+    geometry: CaptchaGeometry;
+    match: SliderMatchResult | null;
+    reason: string;
+  }): Promise<string | null> {
+    const parent =
+      this.config.captchaSamplesDir || path.join(this.config.dataDir, 'captcha-samples');
+    try {
+      const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '');
+      const dir = path.join(parent, `${stamp}-s${params.seq}`);
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      await fs.chmod(dir, 0o700).catch(() => undefined);
+
+      const bgExt = imageExtension(params.bgBuffer);
+      const slideExt = imageExtension(params.slideBuffer);
+      await fs.writeFile(path.join(dir, `background.${bgExt}`), params.bgBuffer, {
+        mode: 0o600,
+      });
+      await fs.writeFile(path.join(dir, `slide.${slideExt}`), params.slideBuffer, {
+        mode: 0o600,
+      });
+      const debugInfo = {
+        savedAt: new Date().toISOString(),
+        reason: params.reason,
+        geometry: params.geometry,
+        thresholds: {
+          minConfidence: MIN_CAPTCHA_CONFIDENCE,
+          minMargin: MIN_CAPTCHA_MARGIN,
+        },
+        match: params.match,
+      };
+      await fs.writeFile(
+        path.join(dir, 'match.json'),
+        JSON.stringify(debugInfo, null, 2),
+        { mode: 0o600 },
+      );
+
+      if (params.match) {
+        try {
+          const meta = await sharp(params.bgBuffer).metadata();
+          const width = meta.width || params.match.backgroundWidth;
+          const height = meta.height || params.match.backgroundHeight;
+          const m = params.match;
+          const rects = [
+            `<rect x="${m.bestX}" y="${m.bestY}" width="${m.templateWidth}" height="${m.templateHeight}" fill="none" stroke="#00ff66" stroke-width="4"/>`,
+            `<rect x="${m.runnerUpX}" y="${m.runnerUpY}" width="${m.templateWidth}" height="${m.templateHeight}" fill="none" stroke="#ff9900" stroke-width="3" stroke-dasharray="8 6"/>`,
+          ].join('');
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${rects}</svg>`;
+          const annotated = await sharp(params.bgBuffer)
+            .flatten({ background: '#000000' })
+            .composite([{ input: Buffer.from(svg) }])
+            .png()
+            .toBuffer();
+          await fs.writeFile(path.join(dir, 'match.png'), annotated, { mode: 0o600 });
+        } catch (error) {
+          this.log.warn(`生成验证码匹配调试图失败: ${(error as Error).message}`);
+        }
+      }
+
+      // 仅保留最近 30 次样本，避免长期运行占满数据盘
+      try {
+        const entries = await fs.readdir(parent, { withFileTypes: true });
+        const dirs = entries
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name)
+          .sort();
+        for (const name of dirs.slice(0, Math.max(0, dirs.length - 30))) {
+          await fs.rm(path.join(parent, name), { recursive: true, force: true });
+        }
+      } catch {
+        // 清理旧样本失败不影响主流程
+      }
+      return dir;
+    } catch (error) {
+      this.log.warn(`保存验证码调试样本失败: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
   /**
    * 识别并自动拖动滑块验证码。
-   * 识别流程来自 Windows 版本：获取 iframe 中的背景图/滑块图，按滑块顶部位置裁剪背景，
-   * 模板匹配缺口位置，再生成类人轨迹拖动滑块。
+   * 通过页面实际布局读取背景图/滑块图尺寸与相对 top/left，使用滑块 PNG 的 alpha 轮廓
+   * 在背景原图坐标中匹配阴影缺口，再把匹配位置换算成 CSS 拖动距离。
    */
   private async handleSliderCaptcha(page: Page, seq: number): Promise<void> {
     const frame = await this.waitForCaptchaFrame(page, 10_000);
@@ -419,57 +594,139 @@ export class JuejinLoginManager {
     await bgLocator.waitFor({ state: 'attached', timeout: 8_000 });
     await slideLocator.waitFor({ state: 'attached', timeout: 8_000 });
 
-    let bgSrc = '';
-    let slideSrc = '';
-    for (let i = 0; i < 20; i += 1) {
-      bgSrc = (await bgLocator.getAttribute('src')) || '';
-      slideSrc = (await slideLocator.getAttribute('src')) || '';
-      if (bgSrc && slideSrc) break;
-      await page.waitForTimeout(500);
+    let bgInfo: CaptchaImageInfo | null = null;
+    let slideInfo: CaptchaImageInfo | null = null;
+    const loadDeadline = Date.now() + 10_000;
+    while (Date.now() < loadDeadline) {
+      if (seq !== this.sessionSeq) return;
+      try {
+        const [bg, slide] = await Promise.all([
+          this.readCaptchaImageInfo(bgLocator),
+          this.readCaptchaImageInfo(slideLocator),
+        ]);
+        bgInfo = bg;
+        slideInfo = slide;
+        if (
+          bg.src &&
+          slide.src &&
+          bg.complete &&
+          slide.complete &&
+          bg.naturalWidth > 0 &&
+          slide.naturalWidth > 0 &&
+          bg.width > 0 &&
+          bg.height > 0 &&
+          slide.width > 0 &&
+          slide.height > 0
+        ) {
+          break;
+        }
+      } catch {
+        // iframe 或图片可能仍在加载/切换
+      }
+      await page.waitForTimeout(200).catch(() => undefined);
     }
-    if (!bgSrc || !slideSrc) {
+    if (!bgInfo || !slideInfo || !bgInfo.src || !slideInfo.src) {
       throw new Error('验证码图片地址为空，可能图片尚未加载完成');
     }
-
-    const dragger = frame.locator('div.dragger-box, .dragger-box').first();
-    await dragger.waitFor({ state: 'attached', timeout: 5_000 });
-    const topValue = await dragger.evaluate((element) => {
-      const el = element as HTMLElement;
-      return el.style.top || window.getComputedStyle(el).top;
-    });
-    let fontSizeValue = '';
-    const captchaBox = frame.locator('#vc_captcha_box').first();
-    if ((await captchaBox.count()) > 0) {
-      fontSizeValue = await captchaBox.evaluate((element) => {
-        const el = element as HTMLElement;
-        return el.style.fontSize || window.getComputedStyle(el).fontSize;
-      });
+    if (
+      !bgInfo.complete ||
+      !slideInfo.complete ||
+      bgInfo.width <= 0 ||
+      bgInfo.height <= 0 ||
+      slideInfo.width <= 0 ||
+      slideInfo.height <= 0
+    ) {
+      throw new Error('验证码图片尚未加载完成或尺寸无效');
     }
 
-    const numericTop = Number.parseFloat(topValue);
-    const fontSize = Number.parseFloat(fontSizeValue) || 1;
-    if (!Number.isFinite(numericTop)) {
-      throw new Error(`无法解析滑块顶部位置（top=${topValue || '空'}）`);
+    const geometry: CaptchaGeometry = {
+      slideTop: slideInfo.top - bgInfo.top,
+      slideLeft: slideInfo.left - bgInfo.left,
+      backgroundDisplayWidth: bgInfo.width,
+      backgroundDisplayHeight: bgInfo.height,
+      slideDisplayWidth: slideInfo.width,
+      slideDisplayHeight: slideInfo.height,
+      backgroundNaturalWidth: bgInfo.naturalWidth,
+      backgroundNaturalHeight: bgInfo.naturalHeight,
+      slideNaturalWidth: slideInfo.naturalWidth,
+      slideNaturalHeight: slideInfo.naturalHeight,
+    };
+    if (!Number.isFinite(geometry.slideTop) || !Number.isFinite(geometry.slideLeft)) {
+      throw new Error('无法计算滑块相对背景图的位置');
     }
-    const top = numericTop * fontSize;
-    this.log.info(`滑块验证码参数: top=${top.toFixed(2)}, fontSize=${fontSize}`);
-
-    const bgBuffer = await this.fetchCaptchaImage(page, frame.url(), bgSrc, bgLocator);
-    const slideBuffer = await this.fetchCaptchaImage(page, frame.url(), slideSrc, slideLocator);
-    const match = await this.captchaSolver.getSliderOffsetFromBuffers(bgBuffer, slideBuffer, {
-      top,
-      cropHeight: 68,
-      browserWidth: 340,
-      browserHeight: 212,
-    });
     this.log.info(
-      `滑块验证码识别完成: offset=${match.offset}px, 匹配位置=${match.bestX}, 置信度=${match.confidence.toFixed(3)}`,
+      `滑块验证码参数: top=${geometry.slideTop.toFixed(2)}px, left=${geometry.slideLeft.toFixed(2)}px, ` +
+        `背景显示=${geometry.backgroundDisplayWidth.toFixed(2)}x${geometry.backgroundDisplayHeight.toFixed(2)}, ` +
+        `背景原图=${geometry.backgroundNaturalWidth}x${geometry.backgroundNaturalHeight}, ` +
+        `滑块显示=${geometry.slideDisplayWidth.toFixed(2)}x${geometry.slideDisplayHeight.toFixed(2)}`,
     );
-    if (seq !== this.sessionSeq) return;
 
-    const track = this.captchaSolver.generateHumanTrack(match.offset);
-    await this.captchaSolver.dragSliderWithTrack(page, slideLocator, track);
-    await page.waitForTimeout(2500);
+    const bgBuffer = await this.fetchCaptchaImage(
+      page,
+      frame.url(),
+      bgInfo.src,
+      bgLocator,
+    );
+    const slideBuffer = await this.fetchCaptchaImage(
+      page,
+      frame.url(),
+      slideInfo.src,
+      slideLocator,
+    );
+
+    let match: SliderMatchResult | null = null;
+    let savedDebugDir: string | null = null;
+    try {
+      match = await this.captchaSolver.getSliderOffsetFromBuffers(
+        bgBuffer,
+        slideBuffer,
+        geometry,
+      );
+      savedDebugDir = await this.saveCaptchaDebugSample({
+        seq,
+        bgBuffer,
+        slideBuffer,
+        geometry,
+        match,
+        reason: 'matched',
+      });
+      this.log.info(
+        `滑块验证码识别完成: 目标x=${match.bestX}/${match.backgroundWidth}, 目标y=${match.bestY}, ` +
+          `拖动距离=${match.offset}px, 置信度=${match.confidence.toFixed(3)}, ` +
+          `次优x=${match.runnerUpX}(${match.runnerUpConfidence.toFixed(3)}), ` +
+          `margin=${match.margin.toFixed(3)}, 方法=${match.method}`,
+      );
+      if (seq !== this.sessionSeq) return;
+
+      if (
+        match.confidence < MIN_CAPTCHA_CONFIDENCE ||
+        match.margin < MIN_CAPTCHA_MARGIN
+      ) {
+        throw new Error(
+          `识别置信度不足（置信度=${match.confidence.toFixed(3)}，与次优候选差距=${match.margin.toFixed(3)}），已保留页面供手动拖动`,
+        );
+      }
+
+      const dragHandle = await this.findCaptchaDragHandle(frame, slideLocator);
+      const track = this.captchaSolver.generateHumanTrack(match.offset);
+      await this.captchaSolver.dragSliderWithTrack(page, dragHandle, track);
+      await page.waitForTimeout(2500);
+    } catch (error) {
+      if (!savedDebugDir) {
+        savedDebugDir = await this.saveCaptchaDebugSample({
+          seq,
+          bgBuffer,
+          slideBuffer,
+          geometry,
+          match,
+          reason: `error: ${(error as Error).message}`,
+        });
+      }
+      if (savedDebugDir) {
+        this.log.warn(`验证码调试样本已保存: ${savedDebugDir}`);
+      }
+      throw error;
+    }
   }
 
   /** 登录成功后保存登录态并结束浏览器会话 */
