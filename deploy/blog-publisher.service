@@ -1,0 +1,23 @@
+[Unit]
+Description=Juejin Blog Publisher (Linux Web Service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/blog-publisher
+EnvironmentFile=/etc/blog-publisher/blog-publisher.env
+Environment=NODE_ENV=production
+Environment=PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+ExecStart=/root/.nvm/versions/node/v22.24.0/bin/node /opt/blog-publisher/build/server/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=false
+PrivateTmp=false
+
+[Install]
+WantedBy=multi-user.target

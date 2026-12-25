@@ -1,0 +1,266 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { api } from '../api';
+import type { JuejinStatus } from '../types';
+
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'success'): void;
+}>();
+
+const status = ref<JuejinStatus>({
+  active: false,
+  status: 'idle',
+  startedAt: null,
+  hasStateFile: false,
+});
+const screenshotUrl = ref('');
+const starting = ref(true);
+const actionError = ref('');
+const inputText = ref('');
+const inputEl = ref<HTMLInputElement | null>(null);
+const shotEl = ref<HTMLImageElement | null>(null);
+const fileEl = ref<HTMLInputElement | null>(null);
+const sending = ref(false);
+const importMessage = ref('');
+
+let stopped = false;
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+function cleanupShot() {
+  if (screenshotUrl.value) {
+    URL.revokeObjectURL(screenshotUrl.value);
+    screenshotUrl.value = '';
+  }
+}
+
+async function fetchScreenshot() {
+  try {
+    const response = await fetch(`/api/juejin/login/screenshot?t=${Date.now()}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    const next = URL.createObjectURL(blob);
+    const previous = screenshotUrl.value;
+    screenshotUrl.value = next;
+    if (previous) URL.revokeObjectURL(previous);
+  } catch {
+    // 忽略单次截图失败
+  }
+}
+
+async function tick() {
+  if (stopped) return;
+  try {
+    const next = await api<JuejinStatus>('/api/juejin/login/status');
+    status.value = next;
+    if (next.status === 'success') {
+      emit('success');
+      return;
+    }
+    if (next.status === 'waiting' && next.active) {
+      await fetchScreenshot();
+    }
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  }
+  if (!stopped) timer = setTimeout(tick, 1200);
+}
+
+async function start() {
+  starting.value = true;
+  actionError.value = '';
+  cleanupShot();
+  try {
+    status.value = await api<JuejinStatus>('/api/juejin/login/start', { method: 'POST' });
+    if (status.value.status === 'failed') {
+      actionError.value = status.value.error || '打开登录页失败';
+    } else {
+      await fetchScreenshot();
+      scheduleTick();
+    }
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  } finally {
+    starting.value = false;
+  }
+}
+
+function scheduleTick() {
+  if (stopped) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(tick, 1200);
+}
+
+async function clickScreen(event: MouseEvent) {
+  if (status.value.status !== 'waiting' || !shotEl.value) return;
+  const rect = shotEl.value.getBoundingClientRect();
+  const x = Math.round(((event.clientX - rect.left) / rect.width) * 1280);
+  const y = Math.round(((event.clientY - rect.top) / rect.height) * 900);
+  actionError.value = '';
+  try {
+    await api('/api/juejin/login/click', { method: 'POST', body: { x, y } });
+    setTimeout(() => void fetchScreenshot(), 350);
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  }
+}
+
+async function sendText() {
+  const text = inputText.value;
+  if (!text || sending.value) return;
+  sending.value = true;
+  actionError.value = '';
+  try {
+    await api('/api/juejin/login/type', { method: 'POST', body: { text } });
+    inputText.value = '';
+    setTimeout(() => void fetchScreenshot(), 350);
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function pressKey(key: string) {
+  actionError.value = '';
+  try {
+    await api('/api/juejin/login/key', { method: 'POST', body: { key } });
+    setTimeout(() => void fetchScreenshot(), 350);
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  }
+}
+
+async function refreshQr() {
+  actionError.value = '';
+  try {
+    status.value = await api<JuejinStatus>('/api/juejin/login/refresh', { method: 'POST' });
+    setTimeout(() => void fetchScreenshot(), 600);
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  }
+}
+
+async function importStateFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  importMessage.value = '';
+  actionError.value = '';
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    await api('/api/juejin/state', { method: 'POST', body: { state: parsed } });
+    importMessage.value = '登录状态文件已导入';
+    emit('success');
+  } catch (error) {
+    actionError.value = `导入失败：${(error as Error).message}`;
+  } finally {
+    input.value = '';
+  }
+}
+
+async function close() {
+  stopped = true;
+  if (timer) clearTimeout(timer);
+  try {
+    await api('/api/juejin/login/cancel', { method: 'POST' });
+  } catch {
+    // ignore
+  }
+  cleanupShot();
+  emit('close');
+}
+
+onMounted(() => {
+  void start();
+});
+
+onBeforeUnmount(() => {
+  stopped = true;
+  if (timer) clearTimeout(timer);
+  cleanupShot();
+});
+</script>
+
+<template>
+  <div class="modal-mask">
+    <div class="modal login-modal">
+      <div class="modal-header">
+        <div>
+          <h3>登录掘金</h3>
+          <p class="modal-subtitle">
+            浏览器运行在服务器上，请直接在下方画面中扫码，或点击画面内输入框后输入验证码
+          </p>
+        </div>
+        <button class="modal-close" type="button" title="关闭" @click="close">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="login-status-line">
+          <span v-if="starting">正在启动服务器浏览器...</span>
+          <span v-else-if="status.status === 'waiting'">等待登录（二维码会自动刷新画面）</span>
+          <span v-else-if="status.status === 'failed'" class="error-text">
+            登录会话失败：{{ status.error || '未知错误' }}
+          </span>
+          <span v-else-if="status.status === 'success'" class="success-text">登录成功</span>
+          <span v-else>登录会话已关闭</span>
+        </div>
+
+        <div v-if="status.status === 'waiting'" class="screen-wrap">
+          <img
+            v-if="screenshotUrl"
+            ref="shotEl"
+            :src="screenshotUrl"
+            class="login-screen"
+            alt="掘金登录画面，点击可与页面交互"
+            @click="clickScreen"
+          />
+          <div v-else class="screen-placeholder">正在加载登录页面截图...</div>
+        </div>
+
+        <div v-if="status.status === 'waiting'" class="login-controls">
+          <div class="login-control-row">
+            <input
+              ref="inputEl"
+              v-model="inputText"
+              class="input input-sm"
+              placeholder="先在画面中点击输入框，再在这里输入手机号 / 验证码"
+              @keydown.enter.prevent="sendText"
+            />
+            <button class="btn btn-secondary btn-sm" type="button" :disabled="sending" @click="sendText">
+              发送
+            </button>
+          </div>
+          <div class="login-key-row">
+            <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Backspace')">退格</button>
+            <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Enter')">回车</button>
+            <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Tab')">Tab</button>
+            <button class="btn btn-ghost btn-sm" type="button" @click="refreshQr">刷新登录页</button>
+          </div>
+        </div>
+
+        <p v-if="actionError" class="error-text">{{ actionError }}</p>
+
+        <details class="import-state">
+          <summary>登录页无法操作？导入本机登录状态文件（备用）</summary>
+          <p class="field-hint">
+            在可打开浏览器的电脑上导出掘金的 Playwright storage state（juejin-storage-state.json），然后在这里上传。
+          </p>
+          <input ref="fileEl" type="file" accept=".json,application/json" @change="importStateFile" />
+          <p v-if="importMessage" class="success-text">{{ importMessage }}</p>
+        </details>
+      </div>
+
+      <div class="modal-footer">
+        <button v-if="status.status === 'failed'" class="btn btn-secondary" type="button" @click="start">
+          重新打开登录页
+        </button>
+        <button class="btn btn-ghost" type="button" @click="close">关闭</button>
+      </div>
+    </div>
+  </div>
+</template>
