@@ -6,6 +6,7 @@ import {
   chromium,
   type Browser,
   type BrowserContext,
+  type Frame,
   type Locator,
   type Page,
 } from 'playwright';
@@ -13,8 +14,8 @@ import {
 type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 import type { AppConfig } from '../server/config.js';
 import type { Logger } from '../server/log.js';
+import { CaptchaSlider } from './captcha.js';
 
-const LOGIN_URL = 'https://juejin.cn/login';
 const HOME_URL = 'https://juejin.cn/';
 const LOGIN_COOKIE_NAMES = new Set([
   'sessionid',
@@ -91,9 +92,13 @@ export class JuejinLoginManager {
   private page: Page | null = null;
   private status: 'idle' | 'waiting' | 'success' | 'failed' = 'idle';
   private error: string | undefined;
+  private message: string | undefined;
   private startedAt: number | null = null;
   private lastActivityAt: number | null = null;
-  /** 每次 start/cancel 递增，用于识别已被取消的过期启动流程 */
+  private captchaSolving = false;
+  private completingLogin = false;
+  private readonly captchaSolver = new CaptchaSlider();
+  /** 每次 start/cancel/完成递增，用于识别已被取消的过期启动流程 */
   private sessionSeq = 0;
 
   constructor(
@@ -105,6 +110,8 @@ export class JuejinLoginManager {
     active: boolean;
     status: string;
     error?: string;
+    message?: string;
+    captchaSolving: boolean;
     startedAt: string | null;
     hasStateFile: boolean;
   } {
@@ -112,6 +119,8 @@ export class JuejinLoginManager {
       active: Boolean(this.page && !this.page.isClosed()),
       status: this.status,
       error: this.error,
+      message: this.message,
+      captchaSolving: this.captchaSolving,
       startedAt: this.startedAt ? new Date(this.startedAt).toISOString() : null,
       hasStateFile: this.hasStateFileSync(),
     };
@@ -140,6 +149,9 @@ export class JuejinLoginManager {
     await this.closeBrowser();
     if (seq !== this.sessionSeq) return this.getStatus();
     this.error = undefined;
+    this.message = undefined;
+    this.captchaSolving = false;
+    this.completingLogin = false;
     this.status = 'waiting';
     this.startedAt = Date.now();
     this.lastActivityAt = Date.now();
@@ -161,18 +173,34 @@ export class JuejinLoginManager {
           this.error = '登录页面已被关闭';
         }
       });
-      await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await page.goto(this.config.juejinLoginUrl, {
+        waitUntil: 'domcontentloaded',
+        timeout: 30_000,
+      });
       await page.waitForTimeout(1500);
       if (seq !== this.sessionSeq) {
         await this.closeBrowser();
         return this.getStatus();
       }
-      await this.prefillLogin(page);
+      const prefill = await this.prefillLogin(page);
       if (seq !== this.sessionSeq) {
         await this.closeBrowser();
         return this.getStatus();
       }
       this.log.info('已打开掘金登录页，等待用户扫码或输入验证码');
+      if (
+        this.config.juejinAutoLogin &&
+        this.config.juejinUsername &&
+        this.config.juejinPassword
+      ) {
+        if (prefill.account && prefill.password) {
+          this.message = '已预填账号密码，正在自动登录...';
+          void this.runAutoLogin(seq, page);
+        } else {
+          this.message = '自动登录失败：未能预填账号或密码，请检查登录页面后手动操作';
+          this.log.warn(this.message);
+        }
+      }
       return this.getStatus();
     } catch (error) {
       if (browser) {
@@ -199,10 +227,12 @@ export class JuejinLoginManager {
    * 使用配置中的掘金账号密码预填登录表单。
    * 账号密码可以在配置文件中用 `enc:v1:` 密文保存，由 config 解密后传入，不会写入日志。
    */
-  private async prefillLogin(page: Page): Promise<void> {
+  private async prefillLogin(
+    page: Page,
+  ): Promise<{ account: boolean; password: boolean }> {
     const username = this.config.juejinUsername;
     const password = this.config.juejinPassword;
-    if (!username && !password) return;
+    if (!username && !password) return { account: false, password: false };
 
     if (password) {
       try {
@@ -241,24 +271,10 @@ export class JuejinLoginManager {
       if (filledAccount || filledPassword) {
         this.log.info('已预填掘金登录账号/密码，请在登录画面中完成登录（如有验证码请按提示操作）');
       }
-      if (this.config.juejinAutoLogin && filledAccount && filledPassword) {
-        try {
-          const loginButton = page
-            .locator('button')
-            .filter({ hasText: /^登录$/ })
-            .first();
-          if (await visibleWithin(loginButton, 1500)) {
-            await loginButton.click();
-            await page.waitForTimeout(1200);
-            this.log.info('已自动点击掘金登录按钮，如出现验证码请在画面中操作');
-          }
-        } catch (error) {
-          this.log.warn(`自动点击掘金登录按钮失败: ${(error as Error).message}`);
-        }
-      }
-      return;
+      return { account: filledAccount, password: filledPassword };
     }
 
+    let filledAccount = false;
     if (username) {
       try {
         const input = page
@@ -266,12 +282,330 @@ export class JuejinLoginManager {
           .first();
         if (await visibleWithin(input, 2000)) {
           await input.fill(username);
+          filledAccount = true;
           this.log.info('已预填掘金账号，请在登录画面中获取验证码或扫码登录');
         }
       } catch (error) {
         this.log.warn(`预填掘金账号失败: ${(error as Error).message}`);
       }
     }
+    return { account: filledAccount, password: false };
+  }
+
+  private isPageActive(seq: number, page: Page): boolean {
+    return (
+      seq === this.sessionSeq &&
+      this.status === 'waiting' &&
+      this.page === page &&
+      !page.isClosed()
+    );
+  }
+
+  private async captchaFrameNow(page: Page): Promise<Frame | null> {
+    for (const frame of page.frames()) {
+      if (frame === page.mainFrame()) continue;
+      try {
+        const locator = frame
+          .locator('img#captcha_verify_image, img#captcha-verify_img_slide, #captcha_verify_image')
+          .first();
+        if ((await locator.count()) > 0 && (await locator.isVisible().catch(() => false))) {
+          return frame;
+        }
+      } catch {
+        // frame 可能正在导航或已销毁
+      }
+    }
+    return null;
+  }
+
+  private async waitForCaptchaFrame(page: Page, timeoutMs: number): Promise<Frame | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (page.isClosed()) return null;
+      const frame = await this.captchaFrameNow(page);
+      if (frame) return frame;
+      await page.waitForTimeout(300).catch(() => undefined);
+    }
+    return null;
+  }
+
+  private async isLoggedInNow(page: Page): Promise<boolean> {
+    return page
+      .locator('.avatar-wrapper')
+      .first()
+      .isVisible()
+      .catch(() => false);
+  }
+
+  private async getLoginErrorText(page: Page): Promise<string | null> {
+    try {
+      const text = await page.locator('body').innerText({ timeout: 1500 });
+      const match = text.match(
+        /(账号或密码错误[^\n]*|手机号或密码错误[^\n]*|密码错误[^\n]*|账号已?被?锁定[^\n]*|账号异常[^\n]*|操作过于频繁[^\n]*|登录失败[^\n]*)/,
+      );
+      return match ? match[1].trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async fetchCaptchaImage(
+    page: Page,
+    frameUrl: string,
+    src: string,
+    locator: Locator,
+  ): Promise<Buffer> {
+    if (src.startsWith('data:')) {
+      const comma = src.indexOf(',');
+      if (comma !== -1) {
+        const meta = src.slice(0, comma);
+        const data = src.slice(comma + 1);
+        return Buffer.from(data, meta.includes(';base64') ? 'base64' : 'utf8');
+      }
+    }
+    const base = frameUrl && frameUrl !== 'about:blank' ? frameUrl : page.url();
+    try {
+      const resolved = new URL(src, base).toString();
+      const response = await page.context().request.get(resolved, {
+        headers: { Referer: base },
+        timeout: 15_000,
+      });
+      if (response.ok()) return await response.body();
+    } catch {
+      // 下载失败时继续尝试页面内 fetch 与截图兜底
+    }
+    try {
+      const dataUrl = await locator.evaluate(async (element) => {
+        const img = element as HTMLImageElement;
+        const response = await fetch(img.src, { credentials: 'include' });
+        const blob = await response.blob();
+        return await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+      });
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+        const comma = dataUrl.indexOf(',');
+        if (comma !== -1) return Buffer.from(dataUrl.slice(comma + 1), 'base64');
+      }
+    } catch {
+      // 继续使用元素截图
+    }
+    try {
+      return await locator.screenshot({ type: 'png' });
+    } catch {
+      throw new Error('无法下载验证码背景图或滑块图');
+    }
+  }
+
+  /**
+   * 识别并自动拖动滑块验证码。
+   * 识别流程来自 Windows 版本：获取 iframe 中的背景图/滑块图，按滑块顶部位置裁剪背景，
+   * 模板匹配缺口位置，再生成类人轨迹拖动滑块。
+   */
+  private async handleSliderCaptcha(page: Page, seq: number): Promise<void> {
+    const frame = await this.waitForCaptchaFrame(page, 10_000);
+    if (!frame) {
+      throw new Error('未检测到滑块验证码 iframe（可能尚未出现或页面结构已更新）');
+    }
+    if (seq !== this.sessionSeq) return;
+
+    const bgLocator = frame.locator('img#captcha_verify_image, #captcha_verify_image').first();
+    const slideLocator = frame
+      .locator('img#captcha-verify_img_slide, #captcha-verify_img_slide')
+      .first();
+    await bgLocator.waitFor({ state: 'attached', timeout: 8_000 });
+    await slideLocator.waitFor({ state: 'attached', timeout: 8_000 });
+
+    let bgSrc = '';
+    let slideSrc = '';
+    for (let i = 0; i < 20; i += 1) {
+      bgSrc = (await bgLocator.getAttribute('src')) || '';
+      slideSrc = (await slideLocator.getAttribute('src')) || '';
+      if (bgSrc && slideSrc) break;
+      await page.waitForTimeout(500);
+    }
+    if (!bgSrc || !slideSrc) {
+      throw new Error('验证码图片地址为空，可能图片尚未加载完成');
+    }
+
+    const dragger = frame.locator('div.dragger-box, .dragger-box').first();
+    await dragger.waitFor({ state: 'attached', timeout: 5_000 });
+    const topValue = await dragger.evaluate((element) => {
+      const el = element as HTMLElement;
+      return el.style.top || window.getComputedStyle(el).top;
+    });
+    let fontSizeValue = '';
+    const captchaBox = frame.locator('#vc_captcha_box').first();
+    if ((await captchaBox.count()) > 0) {
+      fontSizeValue = await captchaBox.evaluate((element) => {
+        const el = element as HTMLElement;
+        return el.style.fontSize || window.getComputedStyle(el).fontSize;
+      });
+    }
+
+    const numericTop = Number.parseFloat(topValue);
+    const fontSize = Number.parseFloat(fontSizeValue) || 1;
+    if (!Number.isFinite(numericTop)) {
+      throw new Error(`无法解析滑块顶部位置（top=${topValue || '空'}）`);
+    }
+    const top = numericTop * fontSize;
+    this.log.info(`滑块验证码参数: top=${top.toFixed(2)}, fontSize=${fontSize}`);
+
+    const bgBuffer = await this.fetchCaptchaImage(page, frame.url(), bgSrc, bgLocator);
+    const slideBuffer = await this.fetchCaptchaImage(page, frame.url(), slideSrc, slideLocator);
+    const match = await this.captchaSolver.getSliderOffsetFromBuffers(bgBuffer, slideBuffer, {
+      top,
+      cropHeight: 68,
+      browserWidth: 340,
+      browserHeight: 212,
+    });
+    this.log.info(
+      `滑块验证码识别完成: offset=${match.offset}px, 匹配位置=${match.bestX}, 置信度=${match.confidence.toFixed(3)}`,
+    );
+    if (seq !== this.sessionSeq) return;
+
+    const track = this.captchaSolver.generateHumanTrack(match.offset);
+    await this.captchaSolver.dragSliderWithTrack(page, slideLocator, track);
+    await page.waitForTimeout(2500);
+  }
+
+  /** 登录成功后保存登录态并结束浏览器会话 */
+  private async completeLogin(seq: number, page: Page): Promise<void> {
+    if (seq !== this.sessionSeq || this.status !== 'waiting' || this.completingLogin) return;
+    const context = this.context;
+    if (!context || page.isClosed()) return;
+    this.completingLogin = true;
+    try {
+      const state = await context.storageState();
+      if (seq !== this.sessionSeq) return;
+      await writeStateFile(this.config.juejinStatePath, state);
+      this.status = 'success';
+      this.error = undefined;
+      this.message = '掘金登录成功，登录状态已保存';
+      this.log.info('掘金登录成功，登录状态已保存到服务器');
+      // 使正在进行的自动登录/验证码任务失效
+      this.sessionSeq += 1;
+      await this.closeBrowser();
+    } finally {
+      this.completingLogin = false;
+    }
+  }
+
+  private async findLoginButton(page: Page): Promise<Locator | null> {
+    const exact = page.locator('button').filter({ hasText: /^\s*登\s*录\s*$/ }).first();
+    if (await visibleWithin(exact, 2500)) return exact;
+    const fallback = page
+      .locator('button:has-text("登录")')
+      .filter({ hasNotText: /密码登录|扫码登录|验证码登录|其他登录/ })
+      .first();
+    if (await visibleWithin(fallback, 1500)) return fallback;
+    return null;
+  }
+
+  private async runAutoLogin(seq: number, page: Page): Promise<void> {
+    try {
+      if (!this.isPageActive(seq, page)) return;
+      const loginButton = await this.findLoginButton(page);
+      if (!loginButton) {
+        this.message = '自动登录失败：未找到登录按钮，请手动点击登录或扫码登录';
+        this.log.warn(this.message);
+        return;
+      }
+      await loginButton.click();
+      this.log.info('已自动点击掘金登录按钮');
+      this.message = '已自动点击登录，等待掘金响应...';
+
+      let captchaAttempts = 0;
+      const maxCaptchaAttempts = 2;
+      const deadline = Date.now() + 45_000;
+
+      while (Date.now() < deadline) {
+        if (!this.isPageActive(seq, page)) return;
+        if (await this.isLoggedInNow(page)) {
+          await this.completeLogin(seq, page);
+          return;
+        }
+
+        const captchaFrame = await this.captchaFrameNow(page);
+        if (captchaFrame) {
+          if (this.captchaSolving) {
+            await page.waitForTimeout(400).catch(() => undefined);
+            continue;
+          }
+          if (captchaAttempts >= maxCaptchaAttempts) {
+            this.message = `自动处理滑块验证码未成功（已尝试 ${maxCaptchaAttempts} 次），请在登录画面中手动拖动滑块或扫码登录`;
+            this.log.warn(this.message);
+            return;
+          }
+          captchaAttempts += 1;
+          this.captchaSolving = true;
+          this.message = `检测到滑块验证码，正在自动识别并拖动（第 ${captchaAttempts}/${maxCaptchaAttempts} 次）...`;
+          this.log.info(this.message);
+          try {
+            await this.handleSliderCaptcha(page, seq);
+            await page.waitForTimeout(1800);
+            this.message = '已自动拖动滑块，等待验证结果...';
+          } catch (error) {
+            this.message = `自动处理滑块验证码失败: ${(error as Error).message}。可在登录画面中手动拖动滑块`;
+            this.log.warn(this.message);
+            return;
+          } finally {
+            this.captchaSolving = false;
+          }
+          continue;
+        }
+
+        const errorText = await this.getLoginErrorText(page);
+        if (errorText) {
+          this.message = `自动登录失败：${errorText}`;
+          this.log.warn(this.message);
+          return;
+        }
+        await page.waitForTimeout(500).catch(() => undefined);
+      }
+
+      if (this.isPageActive(seq, page)) {
+        this.message = '自动登录未在预期时间内完成，请检查登录画面并手动操作';
+        this.log.warn(this.message);
+      }
+    } catch (error) {
+      if (seq === this.sessionSeq && this.status === 'waiting') {
+        this.message = `自动登录失败: ${(error as Error).message}`;
+        this.log.warn(this.message);
+      }
+    }
+  }
+
+  /** 手动触发一次滑块验证码自动识别与拖动（不重复提交账号密码） */
+  async solveCaptcha(): Promise<ReturnType<JuejinLoginManager['getStatus']>> {
+    const page = this.page;
+    if (!page || page.isClosed() || this.status !== 'waiting') {
+      throw new Error('当前没有进行中的登录会话');
+    }
+    if (this.captchaSolving) return this.getStatus();
+    this.captchaSolving = true;
+    this.message = '正在识别并自动拖动滑块验证码...';
+    this.log.info(this.message);
+    try {
+      await this.handleSliderCaptcha(page, this.sessionSeq);
+      await page.waitForTimeout(1200);
+      if (this.status === 'waiting' && (await this.isLoggedInNow(page))) {
+        await this.completeLogin(this.sessionSeq, page);
+      } else if (this.status === 'waiting') {
+        this.message = '已自动拖动滑块，请查看验证结果；如仍有验证码可再次点击“自动验证滑块”或手动拖动';
+      }
+    } catch (error) {
+      if (this.status === 'waiting') {
+        this.message = `自动处理滑块验证码失败: ${(error as Error).message}`;
+        this.log.warn(this.message);
+      }
+    } finally {
+      this.captchaSolving = false;
+    }
+    return this.getStatus();
   }
 
   private async closeBrowser(): Promise<void> {
@@ -292,6 +626,9 @@ export class JuejinLoginManager {
     this.sessionSeq += 1;
     this.status = 'idle';
     this.error = undefined;
+    this.message = undefined;
+    this.captchaSolving = false;
+    this.completingLogin = false;
     this.startedAt = null;
     await this.closeBrowser();
   }
@@ -301,12 +638,33 @@ export class JuejinLoginManager {
       await this.start();
       return;
     }
+    const page = this.page;
+    const seq = ++this.sessionSeq;
     this.status = 'waiting';
     this.error = undefined;
+    this.message = undefined;
+    this.captchaSolving = false;
     this.lastActivityAt = Date.now();
-    await this.page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    await this.page.waitForTimeout(800);
-    await this.prefillLogin(this.page);
+    await page.goto(this.config.juejinLoginUrl, {
+      waitUntil: 'domcontentloaded',
+      timeout: 30_000,
+    });
+    await page.waitForTimeout(800);
+    const prefill = await this.prefillLogin(page);
+    if (seq !== this.sessionSeq) return;
+    if (
+      this.config.juejinAutoLogin &&
+      this.config.juejinUsername &&
+      this.config.juejinPassword
+    ) {
+      if (prefill.account && prefill.password) {
+        this.message = '已刷新登录页，正在自动登录...';
+        void this.runAutoLogin(seq, page);
+      } else {
+        this.message = '自动登录失败：未能预填账号或密码，请检查登录页面后手动操作';
+        this.log.warn(this.message);
+      }
+    }
   }
 
   async pollStatus(): Promise<ReturnType<JuejinLoginManager['getStatus']>> {
@@ -343,12 +701,7 @@ export class JuejinLoginManager {
         }
       }
       if (loggedIn) {
-        const state = await context.storageState();
-        await writeStateFile(this.config.juejinStatePath, state);
-        this.status = 'success';
-        this.error = undefined;
-        this.log.info('掘金登录成功，登录状态已保存到服务器');
-        await this.closeBrowser();
+        await this.completeLogin(this.sessionSeq, page);
       }
     } catch (error) {
       this.log.warn(`检查掘金登录状态失败: ${(error as Error).message}`);
@@ -383,6 +736,38 @@ export class JuejinLoginManager {
     this.lastActivityAt = Date.now();
   }
 
+  async drag(pointsRaw: unknown): Promise<void> {
+    const page = await this.ensurePage();
+    if (!Array.isArray(pointsRaw)) {
+      throw new Error('拖动轨迹格式不正确');
+    }
+    const points = pointsRaw.slice(0, 300).map((item) => {
+      const raw = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const x = Math.max(0, Math.min(1280, Number(raw.x) || 0));
+      const y = Math.max(0, Math.min(900, Number(raw.y) || 0));
+      const tRaw = Number(raw.t);
+      const t = Number.isFinite(tRaw) ? Math.max(0, Math.min(10_000, tRaw)) : undefined;
+      return { x, y, t };
+    });
+    if (points.length === 0) throw new Error('拖动轨迹为空');
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    try {
+      let previousT = points[0].t ?? 0;
+      for (let i = 1; i < points.length; i += 1) {
+        const point = points[i];
+        await page.mouse.move(point.x, point.y);
+        const delta = point.t !== undefined ? point.t - previousT : 8;
+        const wait = Math.min(Math.max(delta, 0), 50);
+        if (wait > 0) await page.waitForTimeout(wait);
+        previousT = point.t ?? previousT + 8;
+      }
+    } finally {
+      await page.mouse.up().catch(() => undefined);
+    }
+    this.lastActivityAt = Date.now();
+  }
+
   async typeText(text: string): Promise<void> {
     const page = await this.ensurePage();
     await page.keyboard.type(String(text ?? '').slice(0, 500), { delay: 30 });
@@ -412,9 +797,12 @@ export class JuejinLoginManager {
       throw new Error('登录状态文件缺少 cookies / origins 字段');
     }
     await writeStateFile(this.config.juejinStatePath, state as StorageState);
+    this.sessionSeq += 1;
     await this.closeBrowser();
     this.status = 'idle';
     this.error = undefined;
+    this.message = undefined;
+    this.captchaSolving = false;
     this.startedAt = null;
     this.log.info('已导入掘金登录状态');
   }

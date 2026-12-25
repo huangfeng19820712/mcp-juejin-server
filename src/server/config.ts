@@ -47,6 +47,7 @@ export interface AppConfig {
   juejinPassword: string;
   juejinAutoLogin: boolean;
   playwrightHeadless: boolean;
+  juejinLoginUrl: string;
   juejinEditorUrl: string;
 
   logLevel: 'debug' | 'info' | 'warn' | 'error';
@@ -145,8 +146,9 @@ export function loadConfig(): AppConfig {
 
     juejinUsername,
     juejinPassword,
-    juejinAutoLogin: envBool('JUEJIN_AUTO_LOGIN', false),
+    juejinAutoLogin: envBool('JUEJIN_AUTO_LOGIN', true),
     playwrightHeadless: envBool('PLAYWRIGHT_HEADLESS', true),
+    juejinLoginUrl: envString('JUEJIN_LOGIN_URL', 'https://juejin.cn/login'),
     juejinEditorUrl: envString('JUEJIN_EDITOR_URL', 'https://juejin.cn/editor/drafts/new'),
 
     logLevel,

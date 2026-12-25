@@ -55,8 +55,9 @@
 | `LLM_TIMEOUT_MS` | 模型请求超时，默认 `120000` |
 | `JUEJIN_USERNAME` | 可选，登录页预填账号（推荐使用 `enc:v1:` 密文） |
 | `JUEJIN_PASSWORD` | 可选，登录页预填密码（推荐使用 `enc:v1:` 密文） |
-| `JUEJIN_AUTO_LOGIN` | 账号密码均配置后是否自动点击登录，默认 `false`（遇到验证码仍需手动操作） |
+| `JUEJIN_AUTO_LOGIN` | 账号密码均配置后是否自动点击登录并自动识别/拖动滑块验证码，默认 `true` |
 | `PLAYWRIGHT_HEADLESS` | 是否无头运行浏览器，默认 `true` |
+| `JUEJIN_LOGIN_URL` | 掘金登录页地址，默认 `https://juejin.cn/login`（一般无需修改） |
 | `JUEJIN_EDITOR_URL` | 掘金编辑器地址，默认 `https://juejin.cn/editor/drafts/new` |
 | `LOG_LEVEL` | `debug` / `info` / `warn` / `error` |
 
@@ -87,7 +88,7 @@ printf '%s' 'enc:v1:...' | npm run credential -- decrypt --key-file /etc/blog-pu
 
 - `APP_PASSWORD` 支持 `scrypt$...` 哈希或明文；配置为哈希后服务端只做单向校验，无法从配置文件还原密码。
 - `JUEJIN_USERNAME` / `JUEJIN_PASSWORD` 以 `enc:v1:` 开头时，服务启动时会用 `CREDENTIAL_KEY_FILE` 指向的 32 字节密钥按 AES-256-GCM 解密；明文值仍兼容，但建议不要使用。
-- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。开启 `JUEJIN_AUTO_LOGIN=true` 时预填后会自动点击登录按钮，遇到验证码仍需在登录画面手动操作。
+- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。`JUEJIN_AUTO_LOGIN=true`（默认）时，打开登录页后会自动点击登录；如果掘金弹出滑块验证码，会按 Windows 版本相同思路自动识别缺口并生成类人轨迹拖动滑块（最多自动尝试 2 次，失败后保留页面供手动拖动或扫码）。
 - 修改 `APP_PASSWORD`、`JUEJIN_*` 或密钥后需要执行 `systemctl restart blog-publisher`。
 
 ## 本地开发
@@ -136,7 +137,7 @@ PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 npx playwright install-deps ch
 - `POST /api/ai/summary`：`{ path, title? }`
 - `POST /api/publish`：`{ path, title, category, tags, summary, cover, mode }`，`mode` 为 `draft` 或 `publish`
 - `GET /api/jobs`、`GET /api/jobs/:id`
-- 掘金登录：`GET /api/juejin/status`、`POST /api/juejin/check`、`POST /api/juejin/login/start`、`GET /api/juejin/login/status`、`GET /api/juejin/login/screenshot`、`POST /api/juejin/login/click|type|key|scroll|refresh|cancel`、`POST /api/juejin/state`
+- 掘金登录：`GET /api/juejin/status`、`POST /api/juejin/check`、`POST /api/juejin/login/start`、`GET /api/juejin/login/status`、`GET /api/juejin/login/screenshot`、`POST /api/juejin/login/click|drag|type|key|scroll|refresh|cancel|captcha`、`POST /api/juejin/state`
 
 所有仓库文件路径都在 `BLOG_REPO_DIR` 内解析并检查 realpath，只读 Markdown 和图片，防止目录穿越与符号链接逃逸。
 
@@ -180,7 +181,7 @@ journalctl -u blog-publisher -f
 
 ## 使用说明
 
-1. 右上角点击“登录掘金”，等待服务器浏览器打开登录页后，在弹窗画面中扫码或输入验证码；如果配置了 `JUEJIN_USERNAME` / `JUEJIN_PASSWORD`，登录页会自动切到“密码登录”并预填账号密码（设置 `JUEJIN_AUTO_LOGIN=true` 时还会自动点击登录），遇到验证码在画面中操作即可。登录成功后弹窗自动关闭并保存登录态。
+1. 右上角点击“登录掘金”，等待服务器浏览器打开登录页后，在弹窗画面中扫码或输入验证码；如果配置了 `JUEJIN_USERNAME` / `JUEJIN_PASSWORD`，登录页会自动切到“密码登录”、预填账号密码、自动点击登录并自动识别拖动滑块验证码（`JUEJIN_AUTO_LOGIN=true`，默认开启）。也可以直接在弹窗画面中**按住鼠标拖动滑块**，或点击弹窗里的“自动验证滑块”按钮再次尝试自动识别。登录成功后弹窗自动关闭并保存登录态。
 2. 在左侧选择 Markdown 文件。
 3. 检查/修改标题、分类、标签、摘要和封面，可点击“✨ AI 生成摘要和标签”。
 4. 点击“保存草稿”或“发布文章”，右下角任务面板会显示每一步进度。失败时会保存页面截图到 `DATA_DIR/screenshots/`，任务错误信息里会给出路径。
@@ -188,6 +189,6 @@ journalctl -u blog-publisher -f
 
 ## 注意事项
 
-- 掘金页面结构可能变化。如果发布任务在某个步骤失败，请查看任务面板错误和 `DATA_DIR/screenshots/` 中的失败截图，必要时调整 `src/core/juejin.ts` 中的选择器。
+- 掘金页面结构可能变化。如果发布任务或自动登录/滑块识别在某个步骤失败，请查看任务面板错误、登录弹窗中的提示和 `DATA_DIR/screenshots/` 中的失败截图，必要时调整 `src/core/juejin.ts` 或 `src/core/captcha.ts` 中的选择器/匹配参数。
 - 服务器上的博客仓库副本会被 `git reset --hard` 同步，请勿在服务器副本上手动改文件。
 - 本服务面向个人使用，登录态和发布能力都较高，请不要把端口暴露到公网；如需公网访问，请放在 HTTPS 反向代理和额外访问控制之后，并设置 `COOKIE_SECURE=true`。

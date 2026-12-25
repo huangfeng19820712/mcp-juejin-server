@@ -235,6 +235,14 @@ export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
     return { ok: true };
   });
 
+  app.post('/api/juejin/login/drag', async (request) => {
+    const body = bodyObject(request.body);
+    await loginManager.drag(body.points);
+    return { ok: true };
+  });
+
+  app.post('/api/juejin/login/captcha', async () => loginManager.solveCaptcha());
+
   app.post('/api/juejin/login/type', async (request) => {
     const body = bodyObject(request.body);
     const text = typeof body.text === 'string' ? body.text : '';

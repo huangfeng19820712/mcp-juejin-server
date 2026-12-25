@@ -22,7 +22,19 @@ const inputEl = ref<HTMLInputElement | null>(null);
 const shotEl = ref<HTMLImageElement | null>(null);
 const fileEl = ref<HTMLInputElement | null>(null);
 const sending = ref(false);
+const captchaBusy = ref(false);
 const importMessage = ref('');
+const dragging = ref(false);
+
+interface DragPoint {
+  x: number;
+  y: number;
+  t: number;
+}
+let dragPoints: DragPoint[] = [];
+let dragStart: { x: number; y: number } | null = null;
+let dragStartAt = 0;
+let lastRecordAt = 0;
 
 let stopped = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -94,17 +106,121 @@ function scheduleTick() {
   timer = setTimeout(tick, 1200);
 }
 
-async function clickScreen(event: MouseEvent) {
-  if (status.value.status !== 'waiting' || !shotEl.value) return;
-  const rect = shotEl.value.getBoundingClientRect();
-  const x = Math.round(((event.clientX - rect.left) / rect.width) * 1280);
-  const y = Math.round(((event.clientY - rect.top) / rect.height) * 900);
+function mapScreenPoint(event: MouseEvent): { x: number; y: number } | null {
+  const image = shotEl.value;
+  if (!image) return null;
+  const rect = image.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  // 按 object-fit: contain 计算图片内容实际绘制区域，避免容器被 max-height 截断后坐标偏移
+  const naturalWidth = image.naturalWidth || 1280;
+  const naturalHeight = image.naturalHeight || 900;
+  const scale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight);
+  const shownWidth = naturalWidth * scale;
+  const shownHeight = naturalHeight * scale;
+  const left = rect.left + (rect.width - shownWidth) / 2;
+  const top = rect.top + (rect.height - shownHeight) / 2;
+  return {
+    x: Math.round(
+      Math.max(0, Math.min(1280, ((event.clientX - left) / shownWidth) * 1280)),
+    ),
+    y: Math.round(
+      Math.max(0, Math.min(900, ((event.clientY - top) / shownHeight) * 900)),
+    ),
+  };
+}
+
+async function clickScreenAt(point: { x: number; y: number }) {
   actionError.value = '';
   try {
-    await api('/api/juejin/login/click', { method: 'POST', body: { x, y } });
+    await api('/api/juejin/login/click', { method: 'POST', body: point });
     setTimeout(() => void fetchScreenshot(), 350);
   } catch (error) {
     actionError.value = (error as Error).message;
+  }
+}
+
+function removeDragListeners() {
+  window.removeEventListener('mousemove', onDragMove);
+  window.removeEventListener('mouseup', onDragEnd);
+}
+
+function startDrag(event: MouseEvent) {
+  if (status.value.status !== 'waiting' || !shotEl.value || event.button !== 0) return;
+  const point = mapScreenPoint(event);
+  if (!point) return;
+  event.preventDefault();
+  dragging.value = true;
+  dragStart = point;
+  dragStartAt = performance.now();
+  lastRecordAt = dragStartAt;
+  dragPoints = [{ ...point, t: 0 }];
+  window.addEventListener('mousemove', onDragMove);
+  window.addEventListener('mouseup', onDragEnd);
+}
+
+function onDragMove(event: MouseEvent) {
+  if (!dragging.value || !dragStart) return;
+  const point = mapScreenPoint(event);
+  if (!point) return;
+  const now = performance.now();
+  if (now - lastRecordAt < 16) return;
+  const last = dragPoints[dragPoints.length - 1];
+  if (Math.hypot(point.x - last.x, point.y - last.y) < 2) return;
+  dragPoints.push({ ...point, t: Math.round(now - dragStartAt) });
+  lastRecordAt = now;
+  if (dragPoints.length > 300) {
+    dragPoints.splice(1, dragPoints.length - 299);
+  }
+}
+
+async function onDragEnd(event: MouseEvent) {
+  if (!dragging.value || !dragStart) return;
+  const point = mapScreenPoint(event) ?? dragPoints[dragPoints.length - 1];
+  const start = dragStart;
+  const startAt = dragStartAt;
+  dragging.value = false;
+  removeDragListeners();
+  dragStart = null;
+  if (!point) {
+    dragPoints = [];
+    return;
+  }
+  const last = dragPoints[dragPoints.length - 1];
+  if (point.x !== last.x || point.y !== last.y) {
+    dragPoints.push({ ...point, t: Math.round(performance.now() - startAt) });
+  }
+  const moved = Math.hypot(point.x - start.x, point.y - start.y) > 5;
+  if (!moved) {
+    const clickPoint = { x: start.x, y: start.y };
+    dragPoints = [];
+    await clickScreenAt(clickPoint);
+    return;
+  }
+  const points = dragPoints.slice(0, 300);
+  dragPoints = [];
+  actionError.value = '';
+  try {
+    await api('/api/juejin/login/drag', { method: 'POST', body: { points } });
+    setTimeout(() => void fetchScreenshot(), 450);
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  }
+}
+
+async function solveCaptcha() {
+  if (captchaBusy.value) return;
+  captchaBusy.value = true;
+  actionError.value = '';
+  try {
+    status.value = await api<JuejinStatus>('/api/juejin/login/captcha', { method: 'POST' });
+    if (status.value.status === 'failed') {
+      actionError.value = status.value.error || '自动验证滑块失败';
+    }
+    await fetchScreenshot();
+  } catch (error) {
+    actionError.value = (error as Error).message;
+  } finally {
+    captchaBusy.value = false;
   }
 }
 
@@ -166,6 +282,8 @@ async function importStateFile(event: Event) {
 async function close() {
   stopped = true;
   if (timer) clearTimeout(timer);
+  removeDragListeners();
+  dragging.value = false;
   try {
     await api('/api/juejin/login/cancel', { method: 'POST' });
   } catch {
@@ -182,6 +300,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopped = true;
   if (timer) clearTimeout(timer);
+  removeDragListeners();
   cleanupShot();
 });
 </script>
@@ -193,7 +312,7 @@ onBeforeUnmount(() => {
         <div>
           <h3>登录掘金</h3>
           <p class="modal-subtitle">
-            浏览器运行在服务器上，请直接在下方画面中扫码，或点击画面内输入框后输入验证码
+            浏览器运行在服务器上：可扫码、点击输入框输入验证码，或按住鼠标在画面中拖动滑块；配置账号密码后会自动登录并识别滑块验证码
           </p>
         </div>
         <button class="modal-close" type="button" title="关闭" @click="close">×</button>
@@ -209,6 +328,7 @@ onBeforeUnmount(() => {
           <span v-else-if="status.status === 'success'" class="success-text">登录成功</span>
           <span v-else>登录会话已关闭</span>
         </div>
+        <p v-if="status.message" class="login-message">{{ status.message }}</p>
 
         <div v-if="status.status === 'waiting'" class="screen-wrap">
           <img
@@ -216,8 +336,10 @@ onBeforeUnmount(() => {
             ref="shotEl"
             :src="screenshotUrl"
             class="login-screen"
-            alt="掘金登录画面，点击可与页面交互"
-            @click="clickScreen"
+            :class="{ dragging }"
+            alt="掘金登录画面，点击或拖动可与页面交互"
+            draggable="false"
+            @mousedown="startDrag"
           />
           <div v-else class="screen-placeholder">正在加载登录页面截图...</div>
         </div>
@@ -236,6 +358,14 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div class="login-key-row">
+            <button
+              class="btn btn-primary btn-sm"
+              type="button"
+              :disabled="status.captchaSolving || captchaBusy"
+              @click="solveCaptcha"
+            >
+              {{ status.captchaSolving || captchaBusy ? '正在验证...' : '自动验证滑块' }}
+            </button>
             <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Backspace')">退格</button>
             <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Enter')">回车</button>
             <button class="btn btn-ghost btn-sm" type="button" @click="pressKey('Tab')">Tab</button>

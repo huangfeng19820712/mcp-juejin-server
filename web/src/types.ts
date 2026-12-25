@@ -88,6 +88,8 @@ export interface JuejinStatus {
   active: boolean;
   status: 'idle' | 'waiting' | 'success' | 'failed';
   error?: string;
+  message?: string;
+  captchaSolving?: boolean;
   startedAt: string | null;
   hasStateFile: boolean;
 }
