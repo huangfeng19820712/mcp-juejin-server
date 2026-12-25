@@ -106,7 +106,38 @@ const STEALTH_INIT_SCRIPT = `
   patch(navigator, 'hardwareConcurrency', 8);
   patch(navigator, 'deviceMemory', 8);
   patch(navigator, 'languages', ['zh-CN', 'zh']);
-  patch(navigator, 'platform', 'Linux x86_64');
+  // 伪装成 Windows 桌面 Chrome，与真实桌面环境保持一致
+  patch(navigator, 'platform', 'Win32');
+  try {
+    if (navigator.userAgentData) {
+      Object.defineProperty(navigator, 'userAgentData', {
+        get: () => ({
+          brands: [
+            { brand: 'Chromium', version: '139' },
+            { brand: 'Google Chrome', version: '139' },
+            { brand: 'Not?A_Brand', version: '99' },
+          ],
+          mobile: false,
+          platform: 'Windows',
+          getHighEntropyValues: () =>
+            Promise.resolve({
+              architecture: 'x86',
+              bitness: '64',
+              model: '',
+              platform: 'Windows',
+              platformVersion: '15.0.0',
+              fullVersionList: [
+                { brand: 'Chromium', version: '139.0.7258.128' },
+                { brand: 'Google Chrome', version: '139.0.7258.128' },
+                { brand: 'Not?A_Brand', version: '99.0.0.0' },
+              ],
+            }),
+          uaFullVersion: '139.0.7258.128',
+        }),
+        configurable: true,
+      });
+    }
+  } catch {}
   try {
     Object.defineProperty(navigator, 'plugins', {
       get: () => {
@@ -161,6 +192,8 @@ async function newSessionContext(
     viewport: { width: 1280, height: 900 },
     locale: 'zh-CN',
     timezoneId: 'Asia/Shanghai',
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36',
   };
   if (storageStatePath) {
     options.storageState = storageStatePath;
