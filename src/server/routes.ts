@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from './config.js';
 import type { Logger } from './log.js';
 import type { RepoService } from './repo.js';
-import type { AppDatabase } from './db.js';
+import { emptyArticlePublication, type AppDatabase } from './db.js';
 import type { LlmService } from './llm.js';
 import type { JobQueue, PublishRequest } from './jobs.js';
 import type { JuejinLoginManager } from '../core/juejin.js';
@@ -87,7 +87,13 @@ export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
 
   app.get('/api/files', async () => {
     await repo.sync(false);
-    const files = await repo.listFiles();
+    const rawFiles = await repo.listFiles();
+    const publications = db.listArticlePublications();
+    const files = rawFiles.map((file) => ({
+      ...file,
+      publication:
+        publications.get(file.path) ?? emptyArticlePublication(file.path),
+    }));
     return { files, repo: repo.status() };
   });
 
@@ -113,6 +119,7 @@ export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
       })),
       coverUrl: localCoverUrl(parsed.metadata.cover, safeRel),
       lastUsed,
+      publication: db.getArticlePublication(safeRel),
     };
   });
 
@@ -179,11 +186,11 @@ export function registerApiRoutes(app: FastifyInstance, deps: ApiDeps): void {
     if (cover && /^javascript:/i.test(cover)) {
       throw new HttpError(400, '封面地址不合法');
     }
-    // 校验文件确实存在且可读
-    await repo.readMarkdown(filePath);
+    // 校验文件确实存在且可读，并使用规范化后的相对路径记录任务
+    const { relPath: safeRel } = await repo.readMarkdown(filePath);
 
     const input: PublishRequest = {
-      path: filePath,
+      path: safeRel,
       title,
       category,
       tags,

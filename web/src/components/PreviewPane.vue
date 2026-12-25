@@ -9,6 +9,15 @@ const props = defineProps<{
 
 const tab = ref<'preview' | 'source'>('preview');
 
+function formatTime(value: string | null | undefined): string {
+  if (!value) return '';
+  try {
+    return new Date(value).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return value;
+  }
+}
+
 const imageSummary = computed(() => {
   if (!props.detail) return '';
   const total = props.detail.images.length;
@@ -31,6 +40,29 @@ const imageSummary = computed(() => {
           <h2>{{ detail.title }}</h2>
           <div class="preview-meta">
             <span class="path-badge">{{ detail.path }}</span>
+            <span
+              class="publish-badge"
+              :class="detail.publication?.published ? 'published' : 'unpublished'"
+            >
+              {{ detail.publication?.published ? '已发布' : '未发布' }}
+            </span>
+            <span v-if="detail.publication?.published && detail.publication.publishedAt">
+              发布于 {{ formatTime(detail.publication.publishedAt) }}
+            </span>
+            <span
+              v-else-if="!detail.publication?.published && detail.publication?.draftSavedAt"
+            >
+              草稿保存于 {{ formatTime(detail.publication.draftSavedAt) }}
+            </span>
+            <a
+              v-if="detail.publication?.publishedUrl"
+              class="inline-link"
+              :href="detail.publication.publishedUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              查看已发布文章
+            </a>
             <span v-if="detail.metadata.categories.length">
               分类：{{ detail.metadata.categories.join(' / ') }}
             </span>

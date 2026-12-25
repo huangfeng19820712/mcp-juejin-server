@@ -197,7 +197,15 @@ async function submit(mode: 'draft' | 'publish') {
   <section class="publish-panel">
     <div class="publish-panel-header">
       <span class="panel-title">发布信息</span>
-      <span v-if="detail" class="panel-subtitle">填写并发布到掘金</span>
+      <span v-if="detail" class="publish-status-inline">
+        <span
+          class="publish-badge"
+          :class="detail.publication?.published ? 'published' : 'unpublished'"
+        >
+          {{ detail.publication?.published ? '已发布' : '未发布' }}
+        </span>
+        <span class="panel-subtitle">填写并发布到掘金</span>
+      </span>
     </div>
 
     <div v-if="!detail" class="publish-empty">

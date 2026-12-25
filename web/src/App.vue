@@ -164,6 +164,9 @@ async function pollJob(jobId: string) {
       jobTimer = setTimeout(() => void pollJob(jobId), 1000);
     } else if (result.job.status === 'failed') {
       bannerError.value = `发布任务失败：${result.job.error || '未知错误'}`;
+    } else if (result.job.status === 'done') {
+      // 任务完成后刷新文件列表和详情，立即更新文章“已发布 / 未发布”状态
+      await refreshFiles();
     }
   } catch (error) {
     bannerError.value = (error as Error).message;

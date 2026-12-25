@@ -1,8 +1,18 @@
+export interface ArticlePublicationStatus {
+  filePath: string;
+  published: boolean;
+  publishedAt: string | null;
+  publishedUrl: string | null;
+  articleId: string | null;
+  draftSavedAt: string | null;
+}
+
 export interface RepoFile {
   path: string;
   title: string;
   size: number;
   mtimeMs: number;
+  publication: ArticlePublicationStatus;
 }
 
 export interface RepoStatus {
@@ -52,6 +62,7 @@ export interface ArticleDetail {
   images: LocalImage[];
   coverUrl: string | null;
   lastUsed: FileDefaults | null;
+  publication: ArticlePublicationStatus;
 }
 
 export interface JobStep {

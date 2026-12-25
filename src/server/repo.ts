@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import type { AppConfig } from './config.js';
 import type { Logger } from './log.js';
 import { HttpError } from './errors.js';
+import { extractArticleTitle } from '../core/article.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,21 +44,6 @@ export interface SyncResult {
   skipped?: boolean;
   message: string;
   status: RepoStatus;
-}
-
-function quickTitle(raw: string, relPath: string): string {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
-  if (fm) {
-    const line = /^title:\s*(.+?)\s*$/m.exec(fm[1]);
-    if (line) {
-      const value = line[1].trim().replace(/^['"]|['"]$/g, '');
-      if (value) return value;
-    }
-  }
-  const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
-  const h1 = /^\s*#\s+(.+?)\s*$/m.exec(body);
-  if (h1) return h1[1].replace(/\s+#+\s*$/, '').trim();
-  return path.posix.basename(relPath, path.posix.extname(relPath));
 }
 
 export class RepoService {
@@ -244,7 +230,7 @@ export class RepoService {
             const raw = await fs.readFile(abs, 'utf8');
             files.push({
               path: rel,
-              title: quickTitle(raw, rel),
+              title: extractArticleTitle(rel, raw),
               size: stat.size,
               mtimeMs: stat.mtimeMs,
             });

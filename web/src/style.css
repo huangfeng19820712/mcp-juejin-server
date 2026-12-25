@@ -436,12 +436,48 @@ textarea {
   border-color: #bfdbfe;
   color: #1e3a8a;
 }
+.file-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
 .file-item-name {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.publish-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1.6;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.publish-badge.published {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: #a7f3d0;
+}
+.publish-badge.unpublished {
+  background: #f1f5f9;
+  color: var(--text-soft);
+  border-color: var(--border);
+}
+.publish-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .file-item-path {
   font-size: 11px;
@@ -507,6 +543,13 @@ textarea {
   font-size: 17px;
   margin: 0 0 6px;
   line-height: 1.4;
+}
+.preview-meta .inline-link {
+  color: var(--primary);
+  text-decoration: none;
+}
+.preview-meta .inline-link:hover {
+  text-decoration: underline;
 }
 .preview-meta {
   display: flex;

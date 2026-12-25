@@ -37,6 +37,26 @@ function splitPath(filePath: string): { dir: string; name: string } {
   if (idx === -1) return { dir: '', name: filePath };
   return { dir: filePath.slice(0, idx + 1), name: filePath.slice(idx + 1) };
 }
+
+function formatTime(value: string | null | undefined): string {
+  if (!value) return '';
+  try {
+    return new Date(value).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return value;
+  }
+}
+
+function publicationTitle(file: RepoFile): string {
+  const publication = file.publication;
+  if (publication?.published) {
+    return `已发布${publication.publishedAt ? `于 ${formatTime(publication.publishedAt)}` : ''}`;
+  }
+  if (publication?.draftSavedAt) {
+    return `未发布（已保存草稿：${formatTime(publication.draftSavedAt)}）`;
+  }
+  return '未发布';
+}
 </script>
 
 <template>
@@ -68,7 +88,16 @@ function splitPath(filePath: string): { dir: string; name: string } {
         :title="file.path"
         @click="emit('select', file.path)"
       >
-        <span class="file-item-name">{{ file.title || splitPath(file.path).name }}</span>
+        <span class="file-item-top">
+          <span class="file-item-name">{{ file.title || splitPath(file.path).name }}</span>
+          <span
+            class="publish-badge"
+            :class="file.publication?.published ? 'published' : 'unpublished'"
+            :title="publicationTitle(file)"
+          >
+            {{ file.publication?.published ? '已发布' : '未发布' }}
+          </span>
+        </span>
         <span class="file-item-path">{{ splitPath(file.path).dir }}</span>
       </button>
     </div>

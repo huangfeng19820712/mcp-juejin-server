@@ -140,12 +140,81 @@ function decodeURIComponentSafe(value: string): string {
   }
 }
 
-function extractFirstH1(markdown: string): { title?: string; rest: string } {
-  const match = /^\s*#\s+(.+?)\s*(?:\r?\n|$)/.exec(markdown);
-  if (!match) return { rest: markdown };
-  const title = match[1].replace(/\s+#+\s*$/, '').trim();
-  const rest = markdown.slice(match[0].length).replace(/^\s*\n/, '');
-  return { title, rest };
+interface FirstH1 {
+  title: string;
+  startLine: number;
+  endLine: number;
+}
+
+function inlineTokenText(token: {
+  children?: Array<{ type: string; content?: string }> | null;
+}): string {
+  const parts: string[] = [];
+  for (const child of token.children || []) {
+    if (child.type === 'text' || child.type === 'code_inline') {
+      parts.push(child.content || '');
+    } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
+      parts.push(' ');
+    } else if (child.type === 'image' && child.content) {
+      parts.push(child.content);
+    }
+  }
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/** 查找正文中第一个 H1（忽略代码块里的 #），不要求 H1 位于文件最开头 */
+function findFirstH1(markdown: string): FirstH1 | undefined {
+  const tokens = renderer.parse(markdown, {});
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type !== 'heading_open' || token.tag.toLowerCase() !== 'h1') continue;
+    const inline = tokens[index + 1];
+    const title = inline && inline.type === 'inline' ? inlineTokenText(inline) : '';
+    if (!title) continue;
+    const map = token.map;
+    if (!map || map.length < 2) continue;
+    return { title, startLine: map[0], endLine: map[1] };
+  }
+  return undefined;
+}
+
+function removeMarkdownLines(
+  markdown: string,
+  startLine: number,
+  endLine: number,
+): string {
+  const lines = markdown.split(/\r?\n/);
+  const before = lines.slice(0, startLine);
+  const after = lines.slice(endLine);
+  while (after.length > 0 && !after[0].trim()) after.shift();
+  if (before.length > 0 && before[before.length - 1].trim() && after.length > 0) {
+    before.push('');
+  }
+  return [...before, ...after]
+    .join('\n')
+    .replace(/^(?:[ \t]*\r?\n)+/, '')
+    .replace(/\s+$/, '\n');
+}
+
+/** 提取文章标题：优先 frontmatter title，其次正文第一个 H1，最后才回退到文件名 */
+export function extractArticleTitle(fileRelPath: string, rawContent: string): string {
+  let frontmatterTitle: string | undefined;
+  let markdown = rawContent;
+  if (rawContent.startsWith('---')) {
+    try {
+      const parsed = matter(rawContent);
+      const data = (parsed.data || {}) as Record<string, unknown>;
+      frontmatterTitle = firstString(data.title);
+      markdown = parsed.content;
+    } catch {
+      // frontmatter 解析失败时按普通正文处理
+    }
+  }
+  return (
+    frontmatterTitle ||
+    findFirstH1(markdown)?.title ||
+    path.posix.basename(fileRelPath, path.posix.extname(fileRelPath))
+  );
 }
 
 /** 提取正文开头第一张图片（用于没有 frontmatter cover 时自动作为封面） */
@@ -195,12 +264,13 @@ export function parseArticleContent(
   }
 
   const fmTitle = firstString(data.title);
-  const h1 = extractFirstH1(markdown);
-  let title = fmTitle || h1.title || path.posix.basename(fileRelPath, path.posix.extname(fileRelPath));
-  if (h1.title && !fmTitle) {
-    markdown = h1.rest;
-  } else if (h1.title && fmTitle && h1.title.trim() === fmTitle.trim()) {
-    markdown = h1.rest;
+  const h1 = findFirstH1(markdown);
+  const title =
+    fmTitle ||
+    h1?.title ||
+    path.posix.basename(fileRelPath, path.posix.extname(fileRelPath));
+  if (h1 && (!fmTitle || h1.title.trim() === fmTitle.trim())) {
+    markdown = removeMarkdownLines(markdown, h1.startLine, h1.endLine);
   }
 
   const categories = [

@@ -19,8 +19,8 @@
 ## 功能
 
 - **密码登录**：`APP_PASSWORD` 登录后台；会话 Cookie 为 `httpOnly`、`sameSite=lax`，有效期可配置。
-- **浏览仓库**：列出 `BLOG_REPO_DIR` 下的 `.md/.mdx/.markdown`，支持搜索、直接输入路径打开。
-- **Markdown 预览**：显示 frontmatter 元数据（标题、分类、标签、摘要、封面），本地相对图片自动重写并代理展示。
+- **浏览仓库**：列出 `BLOG_REPO_DIR` 下的 `.md/.mdx/.markdown`，支持搜索、直接输入路径打开；标题优先取 frontmatter `title` 或正文第一个 H1（不要求在文件最开头），并显示每篇文章“已发布 / 未发布”状态（发布任务成功后自动更新）。
+- **Markdown 预览**：显示 frontmatter 元数据（标题、分类、标签、摘要、封面）和发布状态，本地相对图片自动重写并代理展示。
 - **AI 生成摘要和标签**：调用 OpenAI 兼容的本地模型接口（`/chat/completions`），默认要求 100 字以内摘要和 3～5 个标签。
 - **掘金登录**：
   - 主方式：在服务器上启动 Chromium 打开掘金登录页，前端轮询截图，可直接在截图上点击、输入验证码、刷新登录页；登录成功后自动保存 `storageState`。
