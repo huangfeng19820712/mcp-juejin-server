@@ -163,19 +163,11 @@ export class JuejinLoginManager {
       });
       await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       await page.waitForTimeout(1500);
-      const username = this.config.juejinUsername;
-      if (username) {
-        try {
-          const input = page
-            .locator('input[name="mobile"], input[placeholder*="手机号"], input[type="text"]')
-            .first();
-          if (await visibleWithin(input, 1500)) {
-            await input.fill(username);
-          }
-        } catch {
-          // 预填失败不影响登录流程
-        }
+      if (seq !== this.sessionSeq) {
+        await this.closeBrowser();
+        return this.getStatus();
       }
+      await this.prefillLogin(page);
       if (seq !== this.sessionSeq) {
         await this.closeBrowser();
         return this.getStatus();
@@ -200,6 +192,85 @@ export class JuejinLoginManager {
         this.log.info('登录启动流程已被取消');
       }
       return this.getStatus();
+    }
+  }
+
+  /**
+   * 使用配置中的掘金账号密码预填登录表单。
+   * 账号密码可以在配置文件中用 `enc:v1:` 密文保存，由 config 解密后传入，不会写入日志。
+   */
+  private async prefillLogin(page: Page): Promise<void> {
+    const username = this.config.juejinUsername;
+    const password = this.config.juejinPassword;
+    if (!username && !password) return;
+
+    if (password) {
+      try {
+        const pwdTab = page.getByText('密码登录', { exact: true }).first();
+        if (await visibleWithin(pwdTab, 2500)) {
+          await pwdTab.click();
+          await page.waitForTimeout(500);
+        }
+      } catch {
+        // 登录页可能已经默认处于密码登录模式
+      }
+      let filledAccount = false;
+      let filledPassword = false;
+      try {
+        if (username) {
+          const accountInput = page
+            .locator(
+              'input[name="loginPhoneOrEmail"], input[placeholder*="邮箱/手机号"], input[placeholder*="手机号"], input[type="text"]',
+            )
+            .first();
+          if (await visibleWithin(accountInput, 2500)) {
+            await accountInput.fill(username);
+            filledAccount = true;
+          }
+        }
+        const passwordInput = page
+          .locator('input[name="loginPassword"], input[type="password"]')
+          .first();
+        if (await visibleWithin(passwordInput, 2500)) {
+          await passwordInput.fill(password);
+          filledPassword = true;
+        }
+      } catch (error) {
+        this.log.warn(`预填掘金登录表单失败: ${(error as Error).message}`);
+      }
+      if (filledAccount || filledPassword) {
+        this.log.info('已预填掘金登录账号/密码，请在登录画面中完成登录（如有验证码请按提示操作）');
+      }
+      if (this.config.juejinAutoLogin && filledAccount && filledPassword) {
+        try {
+          const loginButton = page
+            .locator('button')
+            .filter({ hasText: /^登录$/ })
+            .first();
+          if (await visibleWithin(loginButton, 1500)) {
+            await loginButton.click();
+            await page.waitForTimeout(1200);
+            this.log.info('已自动点击掘金登录按钮，如出现验证码请在画面中操作');
+          }
+        } catch (error) {
+          this.log.warn(`自动点击掘金登录按钮失败: ${(error as Error).message}`);
+        }
+      }
+      return;
+    }
+
+    if (username) {
+      try {
+        const input = page
+          .locator('input[name="mobile"], input[placeholder*="手机号"], input[type="text"]')
+          .first();
+        if (await visibleWithin(input, 2000)) {
+          await input.fill(username);
+          this.log.info('已预填掘金账号，请在登录画面中获取验证码或扫码登录');
+        }
+      } catch (error) {
+        this.log.warn(`预填掘金账号失败: ${(error as Error).message}`);
+      }
     }
   }
 
@@ -235,6 +306,7 @@ export class JuejinLoginManager {
     this.lastActivityAt = Date.now();
     await this.page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await this.page.waitForTimeout(800);
+    await this.prefillLogin(this.page);
   }
 
   async pollStatus(): Promise<ReturnType<JuejinLoginManager['getStatus']>> {

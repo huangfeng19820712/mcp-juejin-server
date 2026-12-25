@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from './config.js';
+import { isPasswordHashFormat, verifyPassword } from './credentials.js';
 
 export const SESSION_COOKIE = 'bp_session';
 
@@ -124,7 +125,12 @@ export function registerAuthRoutes(app: FastifyInstance, config: AppConfig): voi
       }
     }
     const password = typeof request.body?.password === 'string' ? request.body.password : '';
-    if (!password || !safeEqualText(password, config.appPassword)) {
+    const passwordOk = Boolean(password) && (
+      isPasswordHashFormat(config.appPassword)
+        ? verifyPassword(password, config.appPassword)
+        : safeEqualText(password, config.appPassword)
+    );
+    if (!passwordOk) {
       const current = loginAttempts.get(ip) ?? { count: 0, firstAt: now };
       current.count += 1;
       loginAttempts.set(ip, current);

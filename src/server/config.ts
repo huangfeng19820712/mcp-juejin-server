@@ -2,6 +2,11 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  decryptSecret,
+  isPasswordHashFormat,
+  loadKeyFromFile,
+} from './credentials.js';
 
 /** 项目根目录（src/server 或 build/server 的上两级） */
 export const APP_ROOT = path.resolve(
@@ -39,6 +44,8 @@ export interface AppConfig {
   llmTimeoutMs: number;
 
   juejinUsername: string;
+  juejinPassword: string;
+  juejinAutoLogin: boolean;
   playwrightHeadless: boolean;
   juejinEditorUrl: string;
 
@@ -70,9 +77,18 @@ export function loadConfig(): AppConfig {
   );
   const appPassword = envString('APP_PASSWORD');
   const sessionSecret = envString('SESSION_SECRET');
+  const credentialKeyFile = envString(
+    'CREDENTIAL_KEY_FILE',
+    '/etc/blog-publisher/credential.key',
+  );
 
   if (!appPassword || appPassword === 'change-me') {
-    throw new Error('APP_PASSWORD 未配置，请在环境变量或 .env 中设置登录密码');
+    throw new Error('APP_PASSWORD 未配置，请在环境变量或 .env 中设置登录密码或 scrypt 哈希');
+  }
+  if (appPassword.startsWith('scrypt$') && !isPasswordHashFormat(appPassword)) {
+    throw new Error(
+      'APP_PASSWORD 的 scrypt 哈希格式不正确，请重新运行 `node build/scripts/credential.js hash-password` 生成',
+    );
   }
   if (!sessionSecret || sessionSecret === 'change-me-to-a-random-32-byte-hex') {
     throw new Error('SESSION_SECRET 未配置，请用 `openssl rand -hex 32` 生成后填入环境变量');
@@ -80,6 +96,21 @@ export function loadConfig(): AppConfig {
   if (sessionSecret.length < 16) {
     throw new Error('SESSION_SECRET 长度至少 16 位');
   }
+
+  let credentialKey: Buffer | null = null;
+  const decryptIfNeeded = (name: string, raw: string): string => {
+    if (!raw.startsWith('enc:v1:')) return raw;
+    try {
+      credentialKey ??= loadKeyFromFile(credentialKeyFile);
+      return decryptSecret(raw, credentialKey);
+    } catch (error) {
+      throw new Error(
+        `环境变量 ${name} 解密失败，请检查 CREDENTIAL_KEY_FILE（${credentialKeyFile}）是否与加密时使用的密钥一致: ${(error as Error).message}`,
+      );
+    }
+  };
+  const juejinUsername = decryptIfNeeded('JUEJIN_USERNAME', envString('JUEJIN_USERNAME'));
+  const juejinPassword = decryptIfNeeded('JUEJIN_PASSWORD', envString('JUEJIN_PASSWORD'));
 
   const logLevelRaw = envString('LOG_LEVEL', 'info');
   const logLevel = (['debug', 'info', 'warn', 'error'] as const).includes(
@@ -112,7 +143,9 @@ export function loadConfig(): AppConfig {
     llmApiKeyFile: envString('LLM_API_KEY_FILE'),
     llmTimeoutMs: envInt('LLM_TIMEOUT_MS', 120_000),
 
-    juejinUsername: envString('JUEJIN_USERNAME'),
+    juejinUsername,
+    juejinPassword,
+    juejinAutoLogin: envBool('JUEJIN_AUTO_LOGIN', false),
     playwrightHeadless: envBool('PLAYWRIGHT_HEADLESS', true),
     juejinEditorUrl: envString('JUEJIN_EDITOR_URL', 'https://juejin.cn/editor/drafts/new'),
 

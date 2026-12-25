@@ -9,6 +9,7 @@
     "build:web": "vite build --config web/vite.config.ts",
     "build": "npm run build:server && npm run build:web",
     "start": "node build/server/index.js",
+    "credential": "node build/scripts/credential.js",
     "dev:server": "tsx watch src/server/index.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"

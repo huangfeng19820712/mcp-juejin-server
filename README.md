@@ -44,20 +44,51 @@
 | `BLOG_BRANCH` | Git 同步分支，默认 `main` |
 | `BLOG_GIT_SYNC` | 是否开启 Git 自动同步，默认 `false` |
 | `BLOG_SYNC_TTL_MS` | 列表接口触发自动同步的最小间隔，默认 `30000` |
-| `APP_PASSWORD` | 后台登录密码（必填，不能是 `change-me`） |
+| `APP_PASSWORD` | 后台登录密码（必填）。推荐填 scrypt 哈希，也兼容明文 |
 | `SESSION_SECRET` | 会话签名密钥（必填，至少 16 位，可用 `openssl rand -hex 32`） |
+| `CREDENTIAL_KEY_FILE` | 凭据加密密钥文件，用于解密 `enc:v1:` 密文，默认 `/etc/blog-publisher/credential.key` |
 | `SESSION_TTL_HOURS` | 会话有效期小时数，默认 `168` |
 | `COOKIE_SECURE` | 通过 HTTPS 访问时设为 `true` |
 | `LLM_BASE_URL` | 本地大模型 OpenAI 兼容地址，例如 `http://127.0.0.1:8080/v1` |
 | `LLM_MODEL` | 模型名，例如 `qwen4-35b-a3b` |
 | `LLM_API_KEY` / `LLM_API_KEY_FILE` | API Key 或存放 Key 的文件（文件优先） |
 | `LLM_TIMEOUT_MS` | 模型请求超时，默认 `120000` |
-| `JUEJIN_USERNAME` | 可选，登录页预填账号 |
+| `JUEJIN_USERNAME` | 可选，登录页预填账号（推荐使用 `enc:v1:` 密文） |
+| `JUEJIN_PASSWORD` | 可选，登录页预填密码（推荐使用 `enc:v1:` 密文） |
+| `JUEJIN_AUTO_LOGIN` | 账号密码均配置后是否自动点击登录，默认 `false`（遇到验证码仍需手动操作） |
 | `PLAYWRIGHT_HEADLESS` | 是否无头运行浏览器，默认 `true` |
 | `JUEJIN_EDITOR_URL` | 掘金编辑器地址，默认 `https://juejin.cn/editor/drafts/new` |
 | `LOG_LEVEL` | `debug` / `info` / `warn` / `error` |
 
 完整说明见 `.env.example`。
+
+### 密码与掘金账号加密配置
+
+配置文件里可以完全不出现后台密码和掘金账号密码的明文。构建后使用 `npm run credential -- <命令>`（等价于 `node build/scripts/credential.js`）：
+
+```bash
+# 1) 后台登录密码：生成不可逆的 scrypt 哈希，填入 APP_PASSWORD
+printf '%s' '你的后台新密码' | npm run credential -- hash-password
+
+# 2) 生成凭据加密密钥文件（只需一次；妥善保管，丢失后需重新加密账号密码）
+npm run credential -- keygen --key-file /etc/blog-publisher/credential.key
+chmod 600 /etc/blog-publisher/credential.key
+
+# 3) 加密掘金账号与密码，把输出的 enc:v1:... 分别填入 JUEJIN_USERNAME / JUEJIN_PASSWORD
+#    （注意使用单引号，避免 shell 展开特殊字符）
+printf '%s' '掘金手机号或邮箱' | npm run credential -- encrypt --key-file /etc/blog-publisher/credential.key
+printf '%s' '掘金密码' | npm run credential -- encrypt --key-file /etc/blog-publisher/credential.key
+
+# 4) 需要查看明文时（仅在服务器本机执行）
+printf '%s' 'enc:v1:...' | npm run credential -- decrypt --key-file /etc/blog-publisher/credential.key
+```
+
+规则：
+
+- `APP_PASSWORD` 支持 `scrypt$...` 哈希或明文；配置为哈希后服务端只做单向校验，无法从配置文件还原密码。
+- `JUEJIN_USERNAME` / `JUEJIN_PASSWORD` 以 `enc:v1:` 开头时，服务启动时会用 `CREDENTIAL_KEY_FILE` 指向的 32 字节密钥按 AES-256-GCM 解密；明文值仍兼容，但建议不要使用。
+- 密钥文件与配置文件应分开放置且权限均为 `600`；`CREDENTIAL_KEY_FILE` 只保存密钥。开启 `JUEJIN_AUTO_LOGIN=true` 时预填后会自动点击登录按钮，遇到验证码仍需在登录画面手动操作。
+- 修改 `APP_PASSWORD`、`JUEJIN_*` 或密钥后需要执行 `systemctl restart blog-publisher`。
 
 ## 本地开发
 
@@ -131,6 +162,7 @@ cp .env.example /etc/blog-publisher/blog-publisher.env
 chmod 600 /etc/blog-publisher/blog-publisher.env
 # 编辑 /etc/blog-publisher/blog-publisher.env：
 #   APP_PASSWORD、SESSION_SECRET、DATA_DIR、BLOG_REPO_DIR、LLM_* 等
+# 按“密码与掘金账号加密配置”生成 scrypt 哈希、credential.key 和 enc:v1: 密文
 
 # 4. 安装 systemd 服务
 cp deploy/blog-publisher.service /etc/systemd/system/blog-publisher.service
@@ -148,7 +180,7 @@ journalctl -u blog-publisher -f
 
 ## 使用说明
 
-1. 右上角点击“登录掘金”，等待服务器浏览器打开登录页后，在弹窗画面中扫码或输入验证码；登录成功后弹窗自动关闭并保存登录态。
+1. 右上角点击“登录掘金”，等待服务器浏览器打开登录页后，在弹窗画面中扫码或输入验证码；如果配置了 `JUEJIN_USERNAME` / `JUEJIN_PASSWORD`，登录页会自动切到“密码登录”并预填账号密码（设置 `JUEJIN_AUTO_LOGIN=true` 时还会自动点击登录），遇到验证码在画面中操作即可。登录成功后弹窗自动关闭并保存登录态。
 2. 在左侧选择 Markdown 文件。
 3. 检查/修改标题、分类、标签、摘要和封面，可点击“✨ AI 生成摘要和标签”。
 4. 点击“保存草稿”或“发布文章”，右下角任务面板会显示每一步进度。失败时会保存页面截图到 `DATA_DIR/screenshots/`，任务错误信息里会给出路径。
